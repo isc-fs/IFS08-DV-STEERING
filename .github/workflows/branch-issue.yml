@@ -104,6 +104,21 @@ jobs:
 
             console.log(`Issue #${issue.number} created: ${issue.html_url}`);
 
+            // If the initial push already included commits, fill the description immediately
+            const commits = context.payload.commits;
+            if (commits && commits.length > 0) {
+              const firstMessage = commits[0].message.trim();
+              const placeholder = '<!-- Fill in a short description of the goal of this branch -->';
+              const updatedBody = issue.body.replace(placeholder, firstMessage);
+              await github.rest.issues.update({
+                owner:        context.repo.owner,
+                repo:         context.repo.repo,
+                issue_number: issue.number,
+                body:         updatedBody,
+              });
+              console.log(`Issue description filled from initial push: "${firstMessage}"`);
+            }
+
   update-issue-description:
     runs-on: ubuntu-latest
     if: github.event.created == false
