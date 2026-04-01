@@ -188,9 +188,9 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
 //  Stepper Driver – STM32H7  (v3 - simplificado)
 // ============================================================
 
-#define ARR_LENTO       3000u
-#define ARR_RAPIDO        120u
-#define PASOS_RAMPA      100u
+#define ARR_LENTO       2000u
+#define ARR_RAPIDO        20u
+#define PASOS_RAMPA      500u
 
 /* Incremento/decremento de ARR por paso */
 #define ARR_PASO  ((ARR_LENTO - ARR_RAPIDO) / PASOS_RAMPA)
@@ -340,8 +340,8 @@ int main(void)
 
 
   float tiempo_seno = 0.0f;
-  float amplitud_seno = 8000.0f;  // Irá de -1000 a 1000
-  float frecuencia_seno = 0.25f;
+  float amplitud_seno = 32000.0f;  // Irá de -1000 a 1000
+  float frecuencia_seno = 0.1f;
   void Actualizar_Seno_Trayectoria(float dt_segundos) {
     // Calculamos la posición teórica: Pos = A * sin(2 * PI * f * t)
     int32_t nueva_posicion = (int32_t)(amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
@@ -370,9 +370,9 @@ int main(void)
     HAL_Delay(500);
     Mover_Motor(-1600);
     HAL_Delay(500);*/
-    /*Ir_a_Posicion(2000);
+    /*Ir_a_Posicion(36000);
     HAL_Delay(4000);
-    Ir_a_Posicion(-2000);
+    Ir_a_Posicion(0);
     HAL_Delay(4000);*/
 
     Actualizar_Seno_Trayectoria(0.02f);
