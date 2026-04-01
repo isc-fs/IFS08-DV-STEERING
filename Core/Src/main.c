@@ -23,28 +23,18 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
-#include "i2c_lcd.h"
 #include "usb_device.h"
 #include "usbd_cdc_if.h"
 
 #include "stm32h7xx_hal.h"
 #include "stm32h7xx_hal_fdcan.h"
 
-int _write(int file, char *ptr, int len) {
-    while (CDC_Transmit_HS((uint8_t*)ptr, len) == USBD_BUSY);
-    return len;
 
-    /* hstatus;
+#include "cdc_print.h"
+#include "can_bus.h"
 
-    if (fd == 1 || fd == 2) {
-        hstatus = HAL_UART_Transmit(&huart1, (uint8_t*) ptr, len, HAL_MAX_DELAY);
-        if (hstatus == HAL_OK)
-            return len;
-        else
-            return -1;
-    }
-    return -1;*/
-  }
+#include "lws_sensor.h"
+#include "stepper.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -79,11 +69,10 @@ TIM_HandleTypeDef htim16;
 
 /* USER CODE BEGIN PV */
 
-I2C_LCD_HandleTypeDef lcd1;
-
+FDCAN_RxHeaderTypeDef RxHeader;
+uint8_t RxData[8];
 
 /* USER CODE END PV */
-
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
@@ -97,87 +86,71 @@ static void MX_I2C2_Init(void);
 static void MX_CORDIC_Init(void);
 static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
-
 /* USER CODE END PFP */
-
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-  float steering_angle;
-  float steering_speed;
-  FDCAN_RxHeaderTypeDef RxHeader;
-  uint8_t RxData[8];
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
+  if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
+  if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,
+                              &RxHeader, RxData) != HAL_OK) return;
 
-  float steering_angle;
-  float steering_speed;
+  // Cada módulo decide si el frame le pertenece
+  if (LWS_ProcessFrame(RxHeader.Identifier, RxData)) {
+      LWS_PrintData();
+  }
+  // En el futuro: if (OTRO_SENSOR_ProcessFrame(...)) { ... }
+}
 
 
 
-void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) {
-    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != 0) {
-        if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK) {
-            
-            // Imprimimos: ID en Hex | DLC (longitud) | Primeros 4 bytes
-            printf("CAN Rx -> ID: 0x%03lX | DLC: %ld | Data: %02X %02X %02X %02X\r\n", 
-                    RxHeader.Identifier, 
-                    RxHeader.DataLength >> 16, // En FDCAN el DLC está desplazado
-                    RxData[0], RxData[1], RxData[2], RxData[3]);
 
-            if (RxHeader.Identifier == 0x2B0) {
-                
 
-              // 1. Extraer Ángulo (Bytes 0 y 1 - Little Endian) [cite: 18, 64]
-                // Resolución: 0.1° por bit 
-                int16_t raw_angle = (int16_t)((RxData[1] << 8) | RxData[0]);
-                float steering_angle = raw_angle * 0.1f;
+// Variables globales
+volatile int32_t posicion_actual = 0;   // Dónde está el motor ahora
+volatile int32_t pasos_restantes = 0;   // Cuánto le falta para llegar
+volatile int8_t direccion_actual = 0;   // 1 para horario, -1 para antihorario
 
-                // 2. Extraer Velocidad Angular (Byte 2) 
-                // Resolución: 4°/s por bit 
-                uint8_t raw_speed = RxData[2];
-                float angular_speed = raw_speed * 4.0f;
+void Ir_a_Posicion(int32_t posicion_objetivo) {
+    // Calcular cuántos pasos necesitamos movernos
+    int32_t delta_pasos = posicion_objetivo - posicion_actual;
 
-                // 3. Extraer Estados (Byte 3) 
-                uint8_t status_byte = RxData[3];
-                uint8_t ok   = (status_byte >> 0) & 0x01; // Bit 0: OK 
-                uint8_t cal  = (status_byte >> 1) & 0x01; // Bit 1: CAL 
-                uint8_t trim = (status_byte >> 2) & 0x01; // Bit 2: TRIM 
+    if (delta_pasos == 0) return;
 
-                // Imprimir resultados
-                printf("--- LWS Sensor Data ---\r\n");
-                printf("Ángulo: %.1f° | Velocidad: %.0f°/s\r\n", steering_angle, angular_speed);
-                printf("Status -> OK: %d | CAL: %d | TRIM: %d\r\n", ok, cal, trim);
+    // Configurar dirección y preparar el movimiento
+    if (delta_pasos > 0) {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_SET);   // Sentido horario
+        direccion_actual = 1;
+        pasos_restantes = delta_pasos;
+    } else {
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET); // Sentido antihorario
+        direccion_actual = -1;
+        pasos_restantes = -delta_pasos; // Convertir a positivo para el contador de decremento
+    }
 
-                if (ok == 1 && cal == 1) {
-                    printf("Estado: Sensor calibrado y válido [cite: 26]\r\n");
-                } else if (cal == 0) {
-                    printf("Estado: ¡Requiere Calibración! [cite: 32]\r\n");
-                }
-                printf("-----------------------\r\n");
+    // Iniciar PWM e interrupción
+    HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+    HAL_TIM_Base_Start_IT(&htim3); 
+}
 
-            }
+// Callback de interrupción del Temporizador
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
+    if (htim->Instance == TIM3) {
+        if (pasos_restantes > 0) {
+            // Actualizamos la posición absoluta en cada pulso
+            posicion_actual += direccion_actual;
+            pasos_restantes--;
+        } else {
+            // Llegamos al destino
+            HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
+            HAL_TIM_Base_Stop_IT(&htim3);
         }
     }
 }
 
-void Check_CAN_Errors(void) {
-    uint32_t error_status = HAL_FDCAN_GetError(&hfdcan1);
-    if (error_status != HAL_FDCAN_ERROR_NONE) {
-        printf("Error CAN Detectado: 0x%lx\n", error_status);
-        // Intentar recuperar el bus si entró en Bus-Off
-        HAL_FDCAN_Start(&hfdcan1); 
-    }
-    
-    // Leer el registro de estado de protocolo directamente
-    uint32_t psr = hfdcan1.Instance->PSR;
-    if ((psr & FDCAN_PSR_LEC) != 0) {
-        printf("Código de Error de Protocolo (LEC): %ld\n", (psr & FDCAN_PSR_LEC));
-    }
-}
 
-void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
-{
-    Stepper_StepCallback(htim);
-}
+
+
 
 
 
@@ -191,9 +164,6 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
-
-
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -202,14 +172,12 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
   /* USER CODE END Init */
 
   /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -226,41 +194,58 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-  
 
-  FDCAN_FilterTypeDef sFilterConfig;
 
-sFilterConfig.IdType = FDCAN_STANDARD_ID;
-sFilterConfig.FilterIndex = 0;
-sFilterConfig.FilterType = FDCAN_FILTER_MASK;
-sFilterConfig.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-sFilterConfig.FilterID1 = 0x000; // ID base 0
-sFilterConfig.FilterID2 = 0x000; // Máscara 0 (Ignorar todos los bits, aceptar todo)
+  CDC_Logger_Init();
+  CAN_Bus_Init(&hfdcan1);
 
-if (HAL_FDCAN_ConfigFilter(&hfdcan1, &sFilterConfig) != HAL_OK) {
-    Error_Handler();
+  HAL_Delay(500);
+  LWS_Calibrate(&hfdcan1);
+
+  //HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
+  int nuevo_valor_arr=3332*2;
+  __HAL_TIM_SET_AUTORELOAD(&htim3, nuevo_valor_arr);
+  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, nuevo_valor_arr / 2);
+
+
+  float tiempo_seno = 0.0f;
+float amplitud_seno = 1000.0f;  // Irá de -1000 a 1000
+float frecuencia_seno = 0.5f;
+  void Actualizar_Seno_Trayectoria(float dt_segundos) {
+    // Calculamos la posición teórica: Pos = A * sin(2 * PI * f * t)
+    int32_t nueva_posicion = (int32_t)(amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
+    
+    // Le decimos al motor que vaya a esa posición
+    Ir_a_Posicion(nueva_posicion);
+    
+    // Avanzamos el cronómetro interno
+    tiempo_seno += dt_segundos;
 }
 
-HAL_FDCAN_ActivateNotification(
-    &hfdcan1,
-    FDCAN_IT_RX_FIFO0_NEW_MESSAGE,
-    0
-);
-HAL_FDCAN_Start(&hfdcan1);
-
-
   /* USER CODE END 2 */
-
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-
-
-  Stepper_Move(&htim2, TIM_CHANNEL_1, STEPPER_FORWARD, 200);
-
   while (1){
-    printf("jaime\n");
-
+    CDC_Logger_Flush();
+    //CAN_Bus_CheckErrors(&hfdcan1);
     
+    //LWS_PrintData();
+
+    //HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_5);
+    //HAL_Delay(5000);
+
+    /*Mover_Motor(1600);
+    HAL_Delay(500);
+    Mover_Motor(-1600);
+    HAL_Delay(500);*/
+    Ir_a_Posicion(2000);
+    HAL_Delay(500);
+    Ir_a_Posicion(-2000);
+    HAL_Delay(500);
+
+    /*Actualizar_Seno_Trayectoria(0.02f);
+    
+    HAL_Delay(20);*/
 
     /* USER CODE END WHILE */
 

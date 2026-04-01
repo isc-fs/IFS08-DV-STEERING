@@ -4,7 +4,7 @@
 #include "main.h"
 
 // Ajusta según tu hardware
-#define DIR_PIN       GPIO_DIR
+#define DIR_PIN       DIR_Pin
 #define DIR_PORT      GPIOB
 
 typedef enum {
