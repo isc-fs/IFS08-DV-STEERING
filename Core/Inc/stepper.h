@@ -1,23 +1,64 @@
+/* ============================================================
+ *  stepper.h  –  Driver motor paso a paso STM32H7
+ *  Algoritmo basado en Austin (AccelStepper)
+ * ============================================================ */
 #ifndef STEPPER_H
 #define STEPPER_H
 
+#include <stdint.h>
 #include "main.h"
 
-// Ajusta según tu hardware
-#define DIR_PIN       DIR_Pin
-#define DIR_PORT      GPIOB
+extern TIM_HandleTypeDef htim3;
 
-typedef enum {
-    STEPPER_FORWARD  = GPIO_PIN_SET,
-    STEPPER_BACKWARD = GPIO_PIN_RESET
-} StepperDir;
+/* ── Parámetros – ajusta según tu sistema ─────────────────────
+ *
+ *  PSC=91, f_bus=192MHz → f_timer = 192MHz/92 = 2.086MHz
+ *
+ *  MAX_SPEED    : velocidad máxima en pasos/seg
+ *                 Sube hasta que el motor pierda pasos, luego baja un 20%
+ *
+ *  ACCELERATION : pasos/seg² — cuánto tarda en llegar a MAX_SPEED
+ *                 Baja si el motor vibra en las rampas
+ *
+ *  Ejemplo con tus valores:
+ *    MAX_SPEED=5000, ACCELERATION=2000
+ *    → tarda 2.5 seg en llegar a velocidad máxima
+ *    → distancia de frenado = 5000²/(2×2000) = 6250 pasos
+ * ──────────────────────────────────────────────────────────── */
+#define STEPPER_F_TIMER      2086956.0f   /* 192MHz / (PSC+1=92)  */
+#define STEPPER_MAX_SPEED    320000.0f      /* pasos/seg            */
+#define STEPPER_ACCELERATION 300000.0f      /* pasos/seg²           */
 
-void Stepper_Move(TIM_HandleTypeDef *htim, uint32_t channel,
-                  StepperDir dir, uint32_t steps);
-void Stepper_Stop(TIM_HandleTypeDef *htim, uint32_t channel);
-uint8_t Stepper_IsBusy(void);
+/* ── API pública ─────────────────────────────────────────────*/
 
-// Llama a esta función dentro de HAL_TIM_PWM_PulseFinishedCallback
-void Stepper_StepCallback(TIM_HandleTypeDef *htim);
+/**
+ * Llamar UNA VEZ en main() después de MX_TIM3_Init().
+ */
+void Stepper_Init(void);
 
-#endif
+/**
+ * Mover el motor a una posición absoluta en pasos.
+ * Se puede llamar continuamente (bucle de control, señal senoidal, etc.)
+ * El motor acelera/frena automáticamente.
+ *
+ * @param posicion_objetivo  Posición destino en pasos (puede ser negativa)
+ */
+void Ir_a_Posicion(int32_t posicion_objetivo);
+
+/**
+ * Bloquea hasta que el motor llega al destino.
+ * Usar solo con escalones, NO en bucles de control continuo.
+ */
+void Esperar_Motor(void);
+
+/**
+ * Devuelve la posición actual del motor en pasos.
+ */
+int32_t Stepper_Posicion(void);
+
+/**
+ * Devuelve 1 si el motor está en movimiento, 0 si está parado.
+ */
+uint8_t Stepper_Moviendose(void);
+
+#endif /* STEPPER_H */

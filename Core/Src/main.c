@@ -184,106 +184,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
 
 
 
-// ============================================================
-//  Stepper Driver – STM32H7  (v3 - simplificado)
-// ============================================================
-
-#define ARR_LENTO       2000u
-#define ARR_RAPIDO        20u
-#define PASOS_RAMPA      500u
-
-/* Incremento/decremento de ARR por paso */
-#define ARR_PASO  ((ARR_LENTO - ARR_RAPIDO) / PASOS_RAMPA)
-
-typedef struct {
-    int32_t  restantes;
-    int8_t   dir;
-} MovCtx;
-
-static volatile MovCtx   ctx             = {0};
-static volatile int32_t  posicion_actual = 0;
-static volatile uint32_t arr_actual      = ARR_LENTO;
-static volatile _Bool    motor_moviendose = 0;
-
-/* ============================================================
- *  API pública
- * ============================================================ */
-void Ir_a_Posicion(int32_t posicion_objetivo)
-{
-    int32_t delta = posicion_objetivo - posicion_actual;
-    if (delta == 0) return;
-
-    int8_t  nueva_dir       = (delta > 0) ? 1 : -1;
-    int32_t pasos_absolutos = (delta > 0) ? delta : -delta;
-
-    __disable_irq();
-
-    _Bool misma_dir = (motor_moviendose && nueva_dir == ctx.dir);
-
-    ctx.dir       = nueva_dir;
-    ctx.restantes = pasos_absolutos;
-
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5,
-                      (nueva_dir > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
-
-    if (!motor_moviendose) {
-        /* Arranque desde parado: siempre velocidad mínima */
-        arr_actual = ARR_LENTO;
-        __HAL_TIM_SET_AUTORELOAD(&htim3, ARR_LENTO);
-        __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, ARR_LENTO / 2u);
-        htim3.Instance->EGR = TIM_EGR_UG;
-        HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-        HAL_TIM_Base_Start_IT(&htim3);
-        motor_moviendose = 1;
-
-    } else if (!misma_dir) {
-        /* Cambio de dirección: forzar velocidad mínima */
-        arr_actual = ARR_LENTO;
-    }
-    /* Misma dirección: la ISR gestiona la rampa sola, no tocamos arr_actual */
-
-    __enable_irq();
-}
-
-/* ============================================================
- *  ISR – perfil trapezoidal simple por histéresis de ARR
- * ============================================================ */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
-{
-    if (htim->Instance != TIM3) return;
-
-    if (ctx.restantes > 0) {
-
-        posicion_actual += ctx.dir;
-        ctx.restantes--;
-
-        /* Regla única: si quedan pocos pasos → frenar, si no → acelerar */
-        if (ctx.restantes < PASOS_RAMPA) {
-            /* Zona de frenado o movimiento corto: subir ARR (frenar) */
-            arr_actual += ARR_PASO;
-        } else {
-            /* Zona de crucero/aceleración: bajar ARR (acelerar) */
-            arr_actual -= ARR_PASO;
-        }
-
-        /* Clamp */
-        if (arr_actual > ARR_LENTO) arr_actual = ARR_LENTO;
-        if (arr_actual < ARR_RAPIDO) arr_actual = ARR_RAPIDO;
-
-        __HAL_TIM_SET_AUTORELOAD(&htim3, arr_actual);
-        __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, arr_actual / 2u);
-
-    } else {
-        motor_moviendose = 0;
-        HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
-        HAL_TIM_Base_Stop_IT(&htim3);
-    }
-}
-
-
-
-
-
 
 /* USER CODE END 0 */
 
@@ -333,6 +233,8 @@ int main(void)
   HAL_Delay(500);
   LWS_Calibrate(&hfdcan1);
 
+  Stepper_Init();
+
   //HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
   /*int nuevo_valor_arr=3332*2;
   __HAL_TIM_SET_AUTORELOAD(&htim3, nuevo_valor_arr);
@@ -341,7 +243,7 @@ int main(void)
 
   float tiempo_seno = 0.0f;
   float amplitud_seno = 32000.0f;  // Irá de -1000 a 1000
-  float frecuencia_seno = 0.1f;
+  float frecuencia_seno = 0.25f;
   void Actualizar_Seno_Trayectoria(float dt_segundos) {
     // Calculamos la posición teórica: Pos = A * sin(2 * PI * f * t)
     int32_t nueva_posicion = (int32_t)(amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
@@ -352,6 +254,14 @@ int main(void)
     // Avanzamos el cronómetro interno
     tiempo_seno += dt_segundos;
 }
+
+Ir_a_Posicion(36000);
+Esperar_Motor();
+HAL_Delay(4000);
+
+Ir_a_Posicion(0);
+Esperar_Motor();
+HAL_Delay(4000);
 
   /* USER CODE END 2 */
 
