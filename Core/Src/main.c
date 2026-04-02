@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "stm32h7xx_hal_gpio.h"
 #include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -35,6 +36,8 @@
 
 #include "lws_sensor.h"
 #include "stepper.h"
+#include <sys/_intsup.h>
+#include <stdbool.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -92,6 +95,86 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+#define REDUCTORA 1               //Relacion de la reductoa + engranajes
+#define ANGULO_LIMITE_MOTOR 60    //Angulo que el motor no excedera
+#define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
+#define STEPS_POR_REVOLUCION 1600
+
+int32_t offset=0;
+
+void Ir_a_Grados(float grados) {
+  grados+=offset;
+  Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
+}
+
+bool Arranque() {
+  //Encender motor
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  //Esperar a que llegue a la posicion
+  LWS_Data_t lws=LWS_GetData();
+  Ir_a_Grados(-lws.angle);
+  int iteraciones=0;
+  while(Stepper_Moviendose()){
+    iteraciones++;
+     if(iteraciones>20){// 4 segundo para alcanzar la posicion, si no se apaga por seguridad
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+      printf("Error en primer fase\n");
+      return false;
+    }
+    HAL_Delay(200);
+  }
+  offset=Stepper_Posicion();
+  iteraciones=0;
+  HAL_Delay(1000);
+  printf("Terminado\n");
+  printf("Angulo final:    %c%d.%d grados\r\n",
+               lws.angle < 0 ? '-' : '+',
+               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
+               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
+
+
+  //codifo si es necesario ajustar mas en el futuro
+  /*while(lws.angle>5 || lws.angle<-5){
+    CDC_Logger_Flush();
+    LWS_Data_t lws=LWS_GetData();
+
+    printf("Angulo:    %c%d.%d grados\r\n",
+               lws.angle < 0 ? '-' : '+',
+               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
+               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
+
+    iteraciones++;
+    if(lws.angle_valid==1 && lws.calibrated==1){
+      if(lws.angle>ANGULO_LIMITE_EMERGENCIA){
+        //Apagar motor por emergencia
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        return false;
+      }
+      Ir_a_Grados(-lws.angle);
+    }
+    HAL_Delay(200);
+    if(iteraciones>50){
+      return false;
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    }
+  }*/
+  //printf("terminado\n");
+  //offset=Stepper_Posicion();
+  return true;
+}
+
+bool ckear_angulo_max(){
+  LWS_Data_t lws=LWS_GetData();
+  if(lws.angle_valid==1 && lws.calibrated==1){
+      if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
+        //Apagar motor por emergencia
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        return true;
+      }
+  }
+  return false;
+}
+
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
   if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
   if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,
@@ -99,91 +182,19 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
 
   // Cada módulo decide si el frame le pertenece
   if (LWS_ProcessFrame(RxHeader.Identifier, RxData)) {
-      LWS_PrintData();
+      //LWS_PrintData();
   }
   // En el futuro: if (OTRO_SENSOR_ProcessFrame(...)) { ... }
 }
 
-
-
-
-
-// Variables globales
-/*volatile int32_t posicion_actual = 0;   // Dónde está el motor ahora
-volatile int32_t pasos_restantes = 0;   // Cuánto le falta para llegar
-volatile int8_t direccion_actual = 0;   // 1 para horario, -1 para antihorario
-
-volatile int32_t arr_arranque = 3000;
-volatile int32_t arr_maximo = 80;
-volatile int32_t pasos_acc = 100;
-volatile int32_t arr_actual;
-
-volatile _Bool motor_moviendose = 0;
-
-void Ir_a_Posicion(int32_t posicion_objetivo) {
-    // Calcular cuántos pasos necesitamos movernos
-    int32_t delta_pasos = posicion_objetivo - posicion_actual;
-
-    if (delta_pasos == 0) return;
-
-    // Configurar dirección y preparar el movimiento
-    if (delta_pasos > 0) {
-      if(direccion_actual==-1)arr_actual = arr_arranque;
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_SET);   // Sentido horario
-      direccion_actual = 1;
-      pasos_restantes = delta_pasos;
-    } else {
-      if(direccion_actual==1)arr_actual = arr_arranque;
-      HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET); // Sentido antihorario
-      direccion_actual = -1;
-      pasos_restantes = -delta_pasos; // Convertir a positivo para el contador de decremento
-    }
-
-    if(!motor_moviendose){
-      HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-      HAL_TIM_Base_Start_IT(&htim3);
-
-      __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, arr_arranque / 2);
-      __HAL_TIM_SET_AUTORELOAD(&htim3, arr_arranque);
-      arr_actual = arr_arranque;
-      htim3.Instance->EGR = TIM_EGR_UG;
-      motor_moviendose=1;
-    }
+float tiempo_seno = 0.0f;
+float amplitud_seno = ANGULO_LIMITE_MOTOR;
+float frecuencia_seno = 0.25f;
+void Actualizar_Seno_Trayectoria(float dt_segundos) {
+  float nueva_posicion = (amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
+  Ir_a_Grados(nueva_posicion);
+  tiempo_seno += dt_segundos;
 }
-
-// Callback de interrupción del Temporizador
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
-    if (htim->Instance == TIM3) {
-        if (pasos_restantes > 0) {
-          motor_moviendose=1;
-          // Actualizamos la posición absoluta en cada pulso
-          posicion_actual += direccion_actual;
-          pasos_restantes--;
-
-          if(arr_actual>arr_maximo)arr_actual-=(arr_arranque-arr_maximo)/pasos_acc;
-          else if(pasos_restantes<=pasos_acc)arr_actual+=(arr_arranque-arr_maximo)/pasos_acc;
-
-          if(arr_actual<arr_maximo)arr_actual=arr_maximo;
-          else if(arr_actual>arr_arranque)arr_actual=arr_arranque;
-
-          __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, arr_actual / 2);
-          __HAL_TIM_SET_AUTORELOAD(&htim3, arr_actual);
-          
-          //htim3.Instance->EGR = TIM_EGR_UG;
-        } else {
-          motor_moviendose=0;
-          // Llegamos al destino
-          HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
-          HAL_TIM_Base_Stop_IT(&htim3);
-        }
-    }
-}*/
-
-
-
-
-
-
 
 /* USER CODE END 0 */
 
@@ -225,72 +236,71 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-
-
   CDC_Logger_Init();
   CAN_Bus_Init(&hfdcan1);
 
-  HAL_Delay(500);
-  LWS_Calibrate(&hfdcan1);
+  //Rutina de calibracion sensor
+  if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
+    LWS_Calibrate(&hfdcan1);
+    for(int i=0; i<20; i++){
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      HAL_Delay(10);
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      HAL_Delay(20);
+    }
+  }
 
   Stepper_Init();
-
-  //HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
-  /*int nuevo_valor_arr=3332*2;
-  __HAL_TIM_SET_AUTORELOAD(&htim3, nuevo_valor_arr);
-  __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, nuevo_valor_arr / 2);*/
-
-
-  float tiempo_seno = 0.0f;
-  float amplitud_seno = 32000.0f;  // Irá de -1000 a 1000
-  float frecuencia_seno = 0.25f;
-  void Actualizar_Seno_Trayectoria(float dt_segundos) {
-    // Calculamos la posición teórica: Pos = A * sin(2 * PI * f * t)
-    int32_t nueva_posicion = (int32_t)(amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
-    
-    // Le decimos al motor que vaya a esa posición
-    Ir_a_Posicion(nueva_posicion);
-    
-    // Avanzamos el cronómetro interno
-    tiempo_seno += dt_segundos;
-}
-
-Ir_a_Posicion(36000);
-Esperar_Motor();
-HAL_Delay(4000);
-
-Ir_a_Posicion(0);
-Esperar_Motor();
-HAL_Delay(4000);
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
+  uint32_t tiempoBoton=0;
+  uint32_t tiempoBlink=0;
+  bool modoPrueba=false;
   while (1){
     CDC_Logger_Flush();
     //CAN_Bus_CheckErrors(&hfdcan1);
+
+    if(ckear_angulo_max()){
+      printf("Angulo de emergencia excedido, apagando motor\n");
+      while(1){
+        HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+        HAL_Delay(100);
+      }
+    }
+
+    uint32_t tiempoActual = HAL_GetTick();
+    if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)!=GPIO_PIN_SET)tiempoBoton=tiempoActual;
+    if(tiempoActual-tiempoBoton>5000 && !modoPrueba){
+      modoPrueba=true;
+      if(!Arranque()){
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        //Si no se pudo arrancar, parpadear rapido
+        while(1){
+          HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+          HAL_Delay(100);
+        }
+      }
+    }
+    if(modoPrueba){
+      if(tiempoActual-tiempoBlink>1000){
+        tiempoBlink=tiempoActual;
+        HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+      }
+      Actualizar_Seno_Trayectoria(0.02f);
+      HAL_Delay(20);
+      continue;
+    }
     
     //LWS_PrintData();
 
-    //HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_5);
-    //HAL_Delay(5000);
 
-    /*Mover_Motor(1600);
-    HAL_Delay(500);
-    Mover_Motor(-1600);
-    HAL_Delay(500);*/
-    /*Ir_a_Posicion(36000);
-    HAL_Delay(4000);
-    Ir_a_Posicion(0);
-    HAL_Delay(4000);*/
-
-    Actualizar_Seno_Trayectoria(0.02f);
     
-    HAL_Delay(20);
 
     /* USER CODE END WHILE */
-
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -814,8 +824,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(NRF24_CE_GPIO_Port, NRF24_CE_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|D3_Pin|D4_Pin
-                          |D5_Pin|D6_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|D5_Pin|D6_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, OK_STATUS_Pin|ERR_STATUS_Pin, GPIO_PIN_RESET);
@@ -841,10 +850,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(NRF24_CE_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin D3_Pin D4_Pin
-                           D5_Pin D6_Pin */
-  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|D3_Pin|D4_Pin
-                          |D5_Pin|D6_Pin;
+  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin D5_Pin D6_Pin */
+  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|D5_Pin|D6_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -870,6 +877,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   GPIO_InitStruct.Alternate = GPIO_AF4_USART10;
   HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : D3_Pin D4_Pin */
+  GPIO_InitStruct.Pin = D3_Pin|D4_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

@@ -1,5 +1,4 @@
 /* ============================================================
- *  stepper.h  –  Driver motor paso a paso STM32H7
  *  Algoritmo basado en Austin (AccelStepper)
  * ============================================================ */
 #ifndef STEPPER_H

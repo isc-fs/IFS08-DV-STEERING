@@ -1,5 +1,4 @@
 /* ============================================================
- *  stepper.c  –  Driver motor paso a paso STM32H7
  *  Algoritmo basado en Austin (AccelStepper)
  *  Ecuación 13: cn = cn-1 - (2*cn-1)/(4*n+1)
  * ============================================================ */
@@ -102,7 +101,7 @@ void Ir_a_Posicion(int32_t posicion_objetivo)
 
         uint32_t arr = (uint32_t)nuevo_cn;
 
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5,
+        HAL_GPIO_WritePin(GPIOB, DIR_Pin,
                           (_direction > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
         __HAL_TIM_SET_AUTORELOAD(&htim3, arr);
@@ -141,7 +140,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
     /* Ejecutar el paso */
     _currentPos += _direction;
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5,
+    HAL_GPIO_WritePin(GPIOB, DIR_Pin,
                       (_direction > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
     /* Calcular siguiente intervalo */
