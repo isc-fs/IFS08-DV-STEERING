@@ -123,6 +123,7 @@ bool ckear_angulo_max(){
 bool Arranque() {
   //Encender motor
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  HAL_Delay(1000);
   //Esperar a que llegue a la posicion
   LWS_Data_t lws=LWS_GetData();
   Ir_a_Grados(-lws.angle);
@@ -136,9 +137,8 @@ bool Arranque() {
     }
     HAL_Delay(1);
   }
-  offset=Stepper_Posicion();
+  offset=-lws.angle;
   iteraciones=0;
-  HAL_Delay(1000);
   printf("Terminado\n");
   printf("Angulo final:    %c%d.%d grados\r\n",
                lws.angle < 0 ? '-' : '+',
