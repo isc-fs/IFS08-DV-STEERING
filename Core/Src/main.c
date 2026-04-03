@@ -38,6 +38,7 @@
 #include "stepper.h"
 #include <sys/_intsup.h>
 #include <stdbool.h>
+#include "comunicacion_direccion.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -107,25 +108,37 @@ void Ir_a_Grados(float grados) {
   Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
 }
 
+bool ckear_angulo_max(){
+  LWS_Data_t lws=LWS_GetData();
+  if(lws.angle_valid==1 && lws.calibrated==1){
+      if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
+        //Apagar motor por emergencia
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        return true;
+      }
+  }
+  return false;
+}
+
 bool Arranque() {
   //Encender motor
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  HAL_Delay(1000);
   //Esperar a que llegue a la posicion
   LWS_Data_t lws=LWS_GetData();
   Ir_a_Grados(-lws.angle);
   int iteraciones=0;
   while(Stepper_Moviendose()){
     iteraciones++;
-     if(iteraciones>20){// 4 segundo para alcanzar la posicion, si no se apaga por seguridad
+     if(iteraciones>4000 || ckear_angulo_max()){// 4 segundo para alcanzar la posicion o angulo de emergencia excedido
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
       printf("Error en primer fase\n");
       return false;
     }
-    HAL_Delay(200);
+    HAL_Delay(1);
   }
-  offset=Stepper_Posicion();
+  offset=-lws.angle;
   iteraciones=0;
-  HAL_Delay(1000);
   printf("Terminado\n");
   printf("Angulo final:    %c%d.%d grados\r\n",
                lws.angle < 0 ? '-' : '+',
@@ -163,28 +176,17 @@ bool Arranque() {
   return true;
 }
 
-bool ckear_angulo_max(){
-  LWS_Data_t lws=LWS_GetData();
-  if(lws.angle_valid==1 && lws.calibrated==1){
-      if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
-        //Apagar motor por emergencia
-        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-        return true;
-      }
-  }
-  return false;
-}
-
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
   if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
-  if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,
-                              &RxHeader, RxData) != HAL_OK) return;
+  if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,&RxHeader, RxData) != HAL_OK) return;
 
   // Cada módulo decide si el frame le pertenece
+  //1. LWS
   if (LWS_ProcessFrame(RxHeader.Identifier, RxData)) {
       //LWS_PrintData();
   }
-  // En el futuro: if (OTRO_SENSOR_ProcessFrame(...)) { ... }
+  //2. CAN_Direccion
+  CAN_Process_IncomingFrame(RxHeader.Identifier, RxData);
 }
 
 float tiempo_seno = 0.0f;
@@ -260,10 +262,12 @@ int main(void)
   uint32_t tiempoBoton=0;
   uint32_t tiempoBlink=0;
   bool modoPrueba=false;
+  bool arrancado=false;
   while (1){
     CDC_Logger_Flush();
     //CAN_Bus_CheckErrors(&hfdcan1);
 
+    //Chequeo de angulo de emergencia
     if(ckear_angulo_max()){
       printf("Angulo de emergencia excedido, apagando motor\n");
       while(1){
@@ -272,6 +276,7 @@ int main(void)
       }
     }
 
+    //Modo prueba: Si se mantiene presionado el boton por 5 segundos, entra en modo prueba, donde el motor hace un movimiento senoidal continuo entre -60 y 60 grados. Para salir de este modo, resetear el microcontrolador
     uint32_t tiempoActual = HAL_GetTick();
     if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)!=GPIO_PIN_SET)tiempoBoton=tiempoActual;
     if(tiempoActual-tiempoBoton>5000 && !modoPrueba){
@@ -294,12 +299,27 @@ int main(void)
       HAL_Delay(20);
       continue;
     }
-    
+
+    //Modo operativo
+    if(G_SistemaCAN.motor_start){
+      if(!arrancado){
+        arrancado=true;
+        if(!Arranque()){
+          HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+          //Si no se pudo arrancar, parpadear rapido
+          while(1){
+            HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+            HAL_Delay(100);
+          }
+        }
+      }else{
+        Ir_a_Grados(G_SistemaCAN.angulo_deseado);
+      }
+    }else HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+
+
+
     //LWS_PrintData();
-
-
-    
-
     /* USER CODE END WHILE */
     /* USER CODE BEGIN 3 */
   }
