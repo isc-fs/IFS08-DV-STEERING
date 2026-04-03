@@ -49,6 +49,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/cdc_print.c
     Core/Src/can_bus.c
     Core/Src/lws_sensor.c
+    Core/Src/comunicacion_direccion.c
 )
 
 # Add include paths
