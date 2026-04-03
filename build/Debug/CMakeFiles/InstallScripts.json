@@ -1,8 +1,0 @@
-{
-	"InstallScripts" : 
-	[
-		"/home/jaime/Documents/ISC_STM/DIRECION/build/Debug/cmake_install.cmake",
-		"/home/jaime/Documents/ISC_STM/DIRECION/build/Debug/cmake/stm32cubemx/cmake_install.cmake"
-	],
-	"Parallel" : false
-}
