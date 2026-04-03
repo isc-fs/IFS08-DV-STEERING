@@ -18,33 +18,26 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "stm32h7xx_hal_gpio.h"
 #include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
-#include "i2c_lcd.h"
 #include "usb_device.h"
 #include "usbd_cdc_if.h"
 
 #include "stm32h7xx_hal.h"
 #include "stm32h7xx_hal_fdcan.h"
 
-int _write(int file, char *ptr, int len) {
-    while (CDC_Transmit_HS((uint8_t*)ptr, len) == USBD_BUSY);
-    return len;
 
-    /* hstatus;
+#include "cdc_print.h"
+#include "can_bus.h"
 
-    if (fd == 1 || fd == 2) {
-        hstatus = HAL_UART_Transmit(&huart1, (uint8_t*) ptr, len, HAL_MAX_DELAY);
-        if (hstatus == HAL_OK)
-            return len;
-        else
-            return -1;
-    }
-    return -1;*/
-  }
+#include "lws_sensor.h"
+#include "stepper.h"
+#include <sys/_intsup.h>
+#include <stdbool.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -79,8 +72,8 @@ TIM_HandleTypeDef htim16;
 
 /* USER CODE BEGIN PV */
 
-I2C_LCD_HandleTypeDef lcd1;
-
+FDCAN_RxHeaderTypeDef RxHeader;
+uint8_t RxData[8];
 
 /* USER CODE END PV */
 
@@ -97,89 +90,111 @@ static void MX_I2C2_Init(void);
 static void MX_CORDIC_Init(void);
 static void MX_TIM3_Init(void);
 /* USER CODE BEGIN PFP */
-
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-  float steering_angle;
-  float steering_speed;
-  FDCAN_RxHeaderTypeDef RxHeader;
-  uint8_t RxData[8];
+#define REDUCTORA 1               //Relacion de la reductoa + engranajes
+#define ANGULO_LIMITE_MOTOR 60    //Angulo que el motor no excedera
+#define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
+#define STEPS_POR_REVOLUCION 1600
 
-  float steering_angle;
-  float steering_speed;
+int32_t offset=0;
 
-
-
-void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) {
-    if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) != 0) {
-        if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) == HAL_OK) {
-            
-            // Imprimimos: ID en Hex | DLC (longitud) | Primeros 4 bytes
-            printf("CAN Rx -> ID: 0x%03lX | DLC: %ld | Data: %02X %02X %02X %02X\r\n", 
-                    RxHeader.Identifier, 
-                    RxHeader.DataLength >> 16, // En FDCAN el DLC está desplazado
-                    RxData[0], RxData[1], RxData[2], RxData[3]);
-
-            if (RxHeader.Identifier == 0x2B0) {
-                
-
-              // 1. Extraer Ángulo (Bytes 0 y 1 - Little Endian) [cite: 18, 64]
-                // Resolución: 0.1° por bit 
-                int16_t raw_angle = (int16_t)((RxData[1] << 8) | RxData[0]);
-                float steering_angle = raw_angle * 0.1f;
-
-                // 2. Extraer Velocidad Angular (Byte 2) 
-                // Resolución: 4°/s por bit 
-                uint8_t raw_speed = RxData[2];
-                float angular_speed = raw_speed * 4.0f;
-
-                // 3. Extraer Estados (Byte 3) 
-                uint8_t status_byte = RxData[3];
-                uint8_t ok   = (status_byte >> 0) & 0x01; // Bit 0: OK 
-                uint8_t cal  = (status_byte >> 1) & 0x01; // Bit 1: CAL 
-                uint8_t trim = (status_byte >> 2) & 0x01; // Bit 2: TRIM 
-
-                // Imprimir resultados
-                printf("--- LWS Sensor Data ---\r\n");
-                printf("Ángulo: %.1f° | Velocidad: %.0f°/s\r\n", steering_angle, angular_speed);
-                printf("Status -> OK: %d | CAL: %d | TRIM: %d\r\n", ok, cal, trim);
-
-                if (ok == 1 && cal == 1) {
-                    printf("Estado: Sensor calibrado y válido [cite: 26]\r\n");
-                } else if (cal == 0) {
-                    printf("Estado: ¡Requiere Calibración! [cite: 32]\r\n");
-                }
-                printf("-----------------------\r\n");
-
-            }
-        }
-    }
+void Ir_a_Grados(float grados) {
+  grados+=offset;
+  Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
 }
 
-void Check_CAN_Errors(void) {
-    uint32_t error_status = HAL_FDCAN_GetError(&hfdcan1);
-    if (error_status != HAL_FDCAN_ERROR_NONE) {
-        printf("Error CAN Detectado: 0x%lx\n", error_status);
-        // Intentar recuperar el bus si entró en Bus-Off
-        HAL_FDCAN_Start(&hfdcan1); 
+bool Arranque() {
+  //Encender motor
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  //Esperar a que llegue a la posicion
+  LWS_Data_t lws=LWS_GetData();
+  Ir_a_Grados(-lws.angle);
+  int iteraciones=0;
+  while(Stepper_Moviendose()){
+    iteraciones++;
+     if(iteraciones>20){// 4 segundo para alcanzar la posicion, si no se apaga por seguridad
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+      printf("Error en primer fase\n");
+      return false;
     }
-    
-    // Leer el registro de estado de protocolo directamente
-    uint32_t psr = hfdcan1.Instance->PSR;
-    if ((psr & FDCAN_PSR_LEC) != 0) {
-        printf("Código de Error de Protocolo (LEC): %ld\n", (psr & FDCAN_PSR_LEC));
+    HAL_Delay(200);
+  }
+  offset=Stepper_Posicion();
+  iteraciones=0;
+  HAL_Delay(1000);
+  printf("Terminado\n");
+  printf("Angulo final:    %c%d.%d grados\r\n",
+               lws.angle < 0 ? '-' : '+',
+               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
+               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
+
+
+  //codifo si es necesario ajustar mas en el futuro
+  /*while(lws.angle>5 || lws.angle<-5){
+    CDC_Logger_Flush();
+    LWS_Data_t lws=LWS_GetData();
+
+    printf("Angulo:    %c%d.%d grados\r\n",
+               lws.angle < 0 ? '-' : '+',
+               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
+               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
+
+    iteraciones++;
+    if(lws.angle_valid==1 && lws.calibrated==1){
+      if(lws.angle>ANGULO_LIMITE_EMERGENCIA){
+        //Apagar motor por emergencia
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        return false;
+      }
+      Ir_a_Grados(-lws.angle);
     }
+    HAL_Delay(200);
+    if(iteraciones>50){
+      return false;
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    }
+  }*/
+  //printf("terminado\n");
+  //offset=Stepper_Posicion();
+  return true;
 }
 
-void HAL_TIM_PWM_PulseFinishedCallback(TIM_HandleTypeDef *htim)
-{
-    Stepper_StepCallback(htim);
+bool ckear_angulo_max(){
+  LWS_Data_t lws=LWS_GetData();
+  if(lws.angle_valid==1 && lws.calibrated==1){
+      if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
+        //Apagar motor por emergencia
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        return true;
+      }
+  }
+  return false;
 }
 
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
+  if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
+  if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,
+                              &RxHeader, RxData) != HAL_OK) return;
 
+  // Cada módulo decide si el frame le pertenece
+  if (LWS_ProcessFrame(RxHeader.Identifier, RxData)) {
+      //LWS_PrintData();
+  }
+  // En el futuro: if (OTRO_SENSOR_ProcessFrame(...)) { ... }
+}
+
+float tiempo_seno = 0.0f;
+float amplitud_seno = ANGULO_LIMITE_MOTOR;
+float frecuencia_seno = 0.25f;
+void Actualizar_Seno_Trayectoria(float dt_segundos) {
+  float nueva_posicion = (amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
+  Ir_a_Grados(nueva_posicion);
+  tiempo_seno += dt_segundos;
+}
 
 /* USER CODE END 0 */
 
@@ -191,9 +206,6 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
-
-
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/
@@ -202,14 +214,12 @@ int main(void)
   HAL_Init();
 
   /* USER CODE BEGIN Init */
-
   /* USER CODE END Init */
 
   /* Configure the system clock */
   SystemClock_Config();
 
   /* USER CODE BEGIN SysInit */
-
   /* USER CODE END SysInit */
 
   /* Initialize all configured peripherals */
@@ -226,44 +236,71 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-  
+  CDC_Logger_Init();
+  CAN_Bus_Init(&hfdcan1);
 
-  FDCAN_FilterTypeDef sFilterConfig;
+  //Rutina de calibracion sensor
+  if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
+    LWS_Calibrate(&hfdcan1);
+    for(int i=0; i<20; i++){
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      HAL_Delay(10);
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      HAL_Delay(20);
+    }
+  }
 
-sFilterConfig.IdType = FDCAN_STANDARD_ID;
-sFilterConfig.FilterIndex = 0;
-sFilterConfig.FilterType = FDCAN_FILTER_MASK;
-sFilterConfig.FilterConfig = FDCAN_FILTER_TO_RXFIFO0;
-sFilterConfig.FilterID1 = 0x000; // ID base 0
-sFilterConfig.FilterID2 = 0x000; // Máscara 0 (Ignorar todos los bits, aceptar todo)
-
-if (HAL_FDCAN_ConfigFilter(&hfdcan1, &sFilterConfig) != HAL_OK) {
-    Error_Handler();
-}
-
-HAL_FDCAN_ActivateNotification(
-    &hfdcan1,
-    FDCAN_IT_RX_FIFO0_NEW_MESSAGE,
-    0
-);
-HAL_FDCAN_Start(&hfdcan1);
-
+  Stepper_Init();
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-
-
-  Stepper_Move(&htim2, TIM_CHANNEL_1, STEPPER_FORWARD, 200);
-
+  uint32_t tiempoBoton=0;
+  uint32_t tiempoBlink=0;
+  bool modoPrueba=false;
   while (1){
-    printf("jaime\n");
+    CDC_Logger_Flush();
+    //CAN_Bus_CheckErrors(&hfdcan1);
+
+    if(ckear_angulo_max()){
+      printf("Angulo de emergencia excedido, apagando motor\n");
+      while(1){
+        HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+        HAL_Delay(100);
+      }
+    }
+
+    uint32_t tiempoActual = HAL_GetTick();
+    if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)!=GPIO_PIN_SET)tiempoBoton=tiempoActual;
+    if(tiempoActual-tiempoBoton>5000 && !modoPrueba){
+      modoPrueba=true;
+      if(!Arranque()){
+        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        //Si no se pudo arrancar, parpadear rapido
+        while(1){
+          HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+          HAL_Delay(100);
+        }
+      }
+    }
+    if(modoPrueba){
+      if(tiempoActual-tiempoBlink>1000){
+        tiempoBlink=tiempoActual;
+        HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+      }
+      Actualizar_Seno_Trayectoria(0.02f);
+      HAL_Delay(20);
+      continue;
+    }
+    
+    //LWS_PrintData();
+
 
     
 
     /* USER CODE END WHILE */
-
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -691,7 +728,7 @@ static void MX_TIM3_Init(void)
 
   /* USER CODE END TIM3_Init 1 */
   htim3.Instance = TIM3;
-  htim3.Init.Prescaler = 0;
+  htim3.Init.Prescaler = 191;
   htim3.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim3.Init.Period = 65535;
   htim3.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
@@ -787,8 +824,7 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(NRF24_CE_GPIO_Port, NRF24_CE_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|D3_Pin|D4_Pin
-                          |D5_Pin|D6_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|D5_Pin|D6_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, OK_STATUS_Pin|ERR_STATUS_Pin, GPIO_PIN_RESET);
@@ -814,10 +850,8 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(NRF24_CE_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin D3_Pin D4_Pin
-                           D5_Pin D6_Pin */
-  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|D3_Pin|D4_Pin
-                          |D5_Pin|D6_Pin;
+  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin D5_Pin D6_Pin */
+  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|D5_Pin|D6_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -843,6 +877,12 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   GPIO_InitStruct.Alternate = GPIO_AF4_USART10;
   HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : D3_Pin D4_Pin */
+  GPIO_InitStruct.Pin = D3_Pin|D4_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 
