@@ -18,7 +18,6 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
-#include "stm32h7xx_hal_gpio.h"
 #include "usb_device.h"
 
 /* Private includes ----------------------------------------------------------*/
@@ -240,6 +239,8 @@ int main(void)
 
   CDC_Logger_Init();
   CAN_Bus_Init(&hfdcan1);
+  CAN_Bus_Init(&hfdcan2);
+  CAN_Bus_Init(&hfdcan3);
 
   //Rutina de calibracion sensor
   if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
@@ -261,6 +262,7 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   uint32_t tiempoBoton=0;
   uint32_t tiempoBlink=0;
+  uint32_t tiempoDyn=0;
   bool modoPrueba=false;
   bool arrancado=false;
   while (1){
@@ -276,29 +278,11 @@ int main(void)
       }
     }
 
-    //Modo prueba: Si se mantiene presionado el boton por 5 segundos, entra en modo prueba, donde el motor hace un movimiento senoidal continuo entre -60 y 60 grados. Para salir de este modo, resetear el microcontrolador
     uint32_t tiempoActual = HAL_GetTick();
-    if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)!=GPIO_PIN_SET)tiempoBoton=tiempoActual;
-    if(tiempoActual-tiempoBoton>5000 && !modoPrueba){
-      modoPrueba=true;
-      if(!Arranque()){
-        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-        //Si no se pudo arrancar, parpadear rapido
-        while(1){
-          HAL_GPIO_TogglePin(GPIOB, D5_Pin);
-          HAL_Delay(100);
-        }
-      }
-    }
-    if(modoPrueba){
-      if(tiempoActual-tiempoBlink>1000){
-        tiempoBlink=tiempoActual;
-        HAL_GPIO_TogglePin(GPIOB, D5_Pin);
-      }
-      Actualizar_Seno_Trayectoria(0.02f);
-      HAL_Delay(20);
-      continue;
-    }
+    // Modo prueba desactivado — D3 fisicamente siempre activo
+    (void)tiempoBoton;
+    (void)tiempoBlink;
+    (void)modoPrueba;
 
     //Modo operativo
     if(G_SistemaCAN.motor_start){
@@ -319,8 +303,16 @@ int main(void)
 
 
 
-    //LWS_PrintData();
+    HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+    // Enviar 0x500 a la uDV a 20 Hz
+    if (tiempoActual - tiempoDyn >= 50) {
+        tiempoDyn = tiempoActual;
+        LWS_Data_t lws = LWS_GetData();
+        CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado);
+    }
     /* USER CODE END WHILE */
+
     /* USER CODE BEGIN 3 */
   }
   /* USER CODE END 3 */
@@ -844,7 +836,8 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(NRF24_CE_GPIO_Port, NRF24_CE_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|D5_Pin|D6_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|GPIO_PIN_7|D5_Pin
+                          |D6_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, OK_STATUS_Pin|ERR_STATUS_Pin, GPIO_PIN_RESET);
@@ -870,8 +863,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(NRF24_CE_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin D5_Pin D6_Pin */
-  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|D5_Pin|D6_Pin;
+  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin PB7 D5_Pin
+                           D6_Pin */
+  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|GPIO_PIN_7|D5_Pin
+                          |D6_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -898,11 +893,11 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF4_USART10;
   HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : D3_Pin D4_Pin */
-  GPIO_InitStruct.Pin = D3_Pin|D4_Pin;
+  /*Configure GPIO pin : D3_Pin */
+  GPIO_InitStruct.Pin = D3_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
-  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+  HAL_GPIO_Init(D3_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

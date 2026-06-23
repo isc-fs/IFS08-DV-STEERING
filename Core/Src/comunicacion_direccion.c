@@ -1,4 +1,5 @@
 #include "comunicacion_direccion.h"
+#include "main.h"
 
 CAN_Sistema_t G_SistemaCAN = {0, 0.0f};
 
@@ -37,6 +38,19 @@ HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle
     data[3] = (uint8_t)((scaled_angle >> 24) & 0xFF);
 
     return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
+}
+
+void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target) {
+    FDCAN_TxHeaderTypeDef TxHeader;
+    uint8_t data[8] = {0};
+
+    // bit 16-23: Steering_angle_actual, signed, escala 0.5 deg/bit
+    data[2] = (uint8_t)(int8_t)(steer_actual * 2.0f);
+    // bit 24-31: Steering_angle_target, signed, escala 0.5 deg/bit
+    data[3] = (uint8_t)(int8_t)(steer_target * 2.0f);
+
+    Prepare_TxHeader(&TxHeader, CAN_ID_DV_DRIVING_DYNAMICS_1, FDCAN_DLC_BYTES_8);
+    HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data) {

@@ -3,8 +3,9 @@
 
 #include "main.h"
 
-#define CAN_ID_MOTOR_CTRL   0x10
-#define CAN_ID_ANGULO_CMD   0x20
+#define CAN_ID_MOTOR_CTRL              0x10
+#define CAN_ID_ANGULO_CMD              0x20
+#define CAN_ID_DV_DRIVING_DYNAMICS_1   0x500
 
 typedef struct {
     uint8_t  motor_start;
@@ -16,6 +17,7 @@ extern CAN_Sistema_t G_SistemaCAN;
 /* --- Funciones para el EMISOR --- */
 HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state);
 HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
+void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target);
 
 /* --- Funciones para el RECEPTOR --- */
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data);
