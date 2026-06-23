@@ -24,18 +24,39 @@ HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state
 HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle) {
     FDCAN_TxHeaderTypeDef TxHeader;
     uint8_t data[4];
-    
+
     // Escalamos: -720.55 -> -72055
     int32_t scaled_angle = (int32_t)(angle * 100.0f);
-    
+
     Prepare_TxHeader(&TxHeader, CAN_ID_ANGULO_CMD, FDCAN_DLC_BYTES_4);
-    
+
     // Descomponemos el int32 en 4 bytes (Little Endian)
     data[0] = (uint8_t)(scaled_angle & 0xFF);
     data[1] = (uint8_t)((scaled_angle >> 8) & 0xFF);
     data[2] = (uint8_t)((scaled_angle >> 16) & 0xFF);
     data[3] = (uint8_t)((scaled_angle >> 24) & 0xFF);
 
+    return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
+}
+
+HAL_StatusTypeDef CAN_Send_Status(FDCAN_HandleTypeDef *hfdcan,
+                                  uint8_t  motor_enabled,
+                                  uint8_t  in_motion,
+                                  uint8_t  fault_bits,
+                                  int32_t  position_steps) {
+    FDCAN_TxHeaderTypeDef TxHeader;
+    uint8_t data[8];
+
+    data[0] = motor_enabled ? 1u : 0u;
+    data[1] = in_motion     ? 1u : 0u;
+    data[2] = fault_bits;
+    data[3] = (uint8_t)( position_steps         & 0xFFu);
+    data[4] = (uint8_t)((position_steps >> 8)   & 0xFFu);
+    data[5] = (uint8_t)((position_steps >> 16)  & 0xFFu);
+    data[6] = (uint8_t)((position_steps >> 24)  & 0xFFu);
+    data[7] = 0u;
+
+    Prepare_TxHeader(&TxHeader, CAN_ID_STATUS, FDCAN_DLC_BYTES_8);
     return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 

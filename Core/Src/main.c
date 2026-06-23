@@ -261,6 +261,8 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   uint32_t tiempoBoton=0;
   uint32_t tiempoBlink=0;
+  uint32_t tiempoStatusTx=0;          /* ~10 Hz cadence for 0x2B1 status TX */
+  uint8_t  steer_fault_latched = 0u;  /* sticky fault bits (stall, lws_invalid, ...) */
   bool modoPrueba=false;
   bool arrancado=false;
   while (1){
@@ -270,6 +272,10 @@ int main(void)
     //Chequeo de angulo de emergencia
     if(ckear_angulo_max()){
       printf("Angulo de emergencia excedido, apagando motor\n");
+      /* Antes de quedarnos en el bucle de parpadeo, emite un último frame
+       * 0x2B1 con el fault latched para que la uDV vea el estado. */
+      steer_fault_latched |= STEER_FAULT_STALL;
+      CAN_Send_Status(&hfdcan1, 0u, 0u, steer_fault_latched, Stepper_Posicion());
       while(1){
         HAL_GPIO_TogglePin(GPIOB, D5_Pin);
         HAL_Delay(100);
@@ -307,6 +313,8 @@ int main(void)
         if(!Arranque()){
           HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
           //Si no se pudo arrancar, parpadear rapido
+          steer_fault_latched |= STEER_FAULT_STALL;
+          CAN_Send_Status(&hfdcan1, 0u, 0u, steer_fault_latched, Stepper_Posicion());
           while(1){
             HAL_GPIO_TogglePin(GPIOB, D5_Pin);
             HAL_Delay(100);
@@ -317,7 +325,19 @@ int main(void)
       }
     }else HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
-
+    /* 10 Hz TX de estado (0x2B1) para que la uDV publique /steering/status.
+     * Lee D6 (enable), Stepper_Moviendose, validez LWS y posición actual. */
+    if ((tiempoActual - tiempoStatusTx) >= 100u) {
+      tiempoStatusTx = tiempoActual;
+      uint8_t motor_enabled = (HAL_GPIO_ReadPin(GPIOB, D6_Pin) == GPIO_PIN_SET) ? 1u : 0u;
+      uint8_t in_motion = Stepper_Moviendose() ? 1u : 0u;
+      LWS_Data_t lws_now = LWS_GetData();
+      uint8_t fault_bits = steer_fault_latched;
+      if (lws_now.angle_valid == 0u) {
+        fault_bits |= STEER_FAULT_LWS_INVALID;
+      }
+      CAN_Send_Status(&hfdcan1, motor_enabled, in_motion, fault_bits, Stepper_Posicion());
+    }
 
     //LWS_PrintData();
     /* USER CODE END WHILE */
