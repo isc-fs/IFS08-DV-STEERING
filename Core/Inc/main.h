@@ -95,15 +95,14 @@ void Error_Handler(void);
 #define DIR_GPIO_Port GPIOB
 #define D3_Pin GPIO_PIN_6
 #define D3_GPIO_Port GPIOB
-#define D4_Pin GPIO_PIN_7
-#define D4_GPIO_Port GPIOB
 #define D5_Pin GPIO_PIN_8
 #define D5_GPIO_Port GPIOB
 #define D6_Pin GPIO_PIN_9
 #define D6_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
-
+#define D4_Pin GPIO_PIN_7
+#define D4_GPIO_Port GPIOB
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

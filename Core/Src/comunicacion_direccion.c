@@ -1,4 +1,5 @@
 #include "comunicacion_direccion.h"
+#include "main.h"
 
 CAN_Sistema_t G_SistemaCAN = {0, 0.0f};
 
@@ -39,25 +40,17 @@ HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle
     return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
-HAL_StatusTypeDef CAN_Send_Status(FDCAN_HandleTypeDef *hfdcan,
-                                  uint8_t  motor_enabled,
-                                  uint8_t  in_motion,
-                                  uint8_t  fault_bits,
-                                  int32_t  position_steps) {
+void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target) {
     FDCAN_TxHeaderTypeDef TxHeader;
-    uint8_t data[8];
+    uint8_t data[8] = {0};
 
-    data[0] = motor_enabled ? 1u : 0u;
-    data[1] = in_motion     ? 1u : 0u;
-    data[2] = fault_bits;
-    data[3] = (uint8_t)( position_steps         & 0xFFu);
-    data[4] = (uint8_t)((position_steps >> 8)   & 0xFFu);
-    data[5] = (uint8_t)((position_steps >> 16)  & 0xFFu);
-    data[6] = (uint8_t)((position_steps >> 24)  & 0xFFu);
-    data[7] = 0u;
+    // bit 16-23: Steering_angle_actual, signed, escala 0.5 deg/bit
+    data[2] = (uint8_t)(int8_t)(steer_actual * 2.0f);
+    // bit 24-31: Steering_angle_target, signed, escala 0.5 deg/bit
+    data[3] = (uint8_t)(int8_t)(steer_target * 2.0f);
 
-    Prepare_TxHeader(&TxHeader, CAN_ID_STATUS, FDCAN_DLC_BYTES_8);
-    return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
+    Prepare_TxHeader(&TxHeader, CAN_ID_DV_DRIVING_DYNAMICS_1, FDCAN_DLC_BYTES_8);
+    HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data) {
