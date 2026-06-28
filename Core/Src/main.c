@@ -100,6 +100,14 @@ static void MX_TIM3_Init(void);
 #define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
 #define STEPS_POR_REVOLUCION 1600
 
+/* Coherencia stepper-vs-LWS: comprobamos cada COHERENCE_CHECK_PERIOD_MS
+ * que el angulo que dice el motor coincide con lo que mide el sensor,
+ * mas-menos COHERENCE_TOLERANCE_DEG. Sirve para detectar perdida de
+ * pasos / deslizamiento mecanico / sensor atascado sin tener que
+ * esperar al limite de emergencia. */
+#define COHERENCE_CHECK_PERIOD_MS  500u
+#define COHERENCE_TOLERANCE_DEG    5.0f
+
 int32_t offset=0;
 
 void Ir_a_Grados(float grados) {
@@ -263,6 +271,7 @@ int main(void)
   uint32_t tiempoBoton=0;
   uint32_t tiempoBlink=0;
   uint32_t tiempoDyn=0;
+  uint32_t tiempoCoherencia=0;
   bool modoPrueba=false;
   bool arrancado=false;
   while (1){
@@ -300,6 +309,29 @@ int main(void)
         Ir_a_Grados(G_SistemaCAN.angulo_deseado);
       }
     }else HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+
+    /* Coherencia: con el motor parado, comprobar cada 500 ms que la
+     * posicion que dice tener el stepper coincide con lo que mide el LWS.
+     * Si difieren mas de COHERENCE_TOLERANCE_DEG, encender ERR_STATUS y
+     * loguear por CDC. No corta el motor (eso lo hace check_angulo_max). */
+    if (!Stepper_Moviendose() &&
+        (tiempoActual - tiempoCoherencia) >= COHERENCE_CHECK_PERIOD_MS) {
+      tiempoCoherencia = tiempoActual;
+      LWS_Data_t lws_now = LWS_GetData();
+      if (lws_now.angle_valid == 1 && lws_now.calibrated == 1) {
+        const float STEPS_PER_DEG =
+            (float)(STEPS_POR_REVOLUCION * REDUCTORA) / 360.0f;
+        float motor_deg =
+            ((float)Stepper_Posicion() / STEPS_PER_DEG) - (float)offset;
+        float diff = lws_now.angle - motor_deg;
+        bool fail =
+            (diff > COHERENCE_TOLERANCE_DEG) || (diff < -COHERENCE_TOLERANCE_DEG);
+        HAL_GPIO_WritePin(ERR_STATUS_GPIO_Port, ERR_STATUS_Pin,
+                          fail ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        printf("coherencia: motor=%+.1f deg  lws=%+.1f deg  diff=%+.1f deg  %s\n",
+               motor_deg, lws_now.angle, diff, fail ? "FAIL" : "ok");
+      }
+    }
 
     HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
