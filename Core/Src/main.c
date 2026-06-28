@@ -110,9 +110,23 @@ static void MX_TIM3_Init(void);
 
 int32_t offset=0;
 
+/* Conversiones grados <-> pasos del stepper.  Encapsuladas aqui para no
+ * repetir la constante (STEPS_POR_REVOLUCION*REDUCTORA)/360 en varios
+ * sitios y para que la suma/resta del offset de homing sea consistente
+ * entre las llamadas TX (Ir_a_Grados) y las de lectura (coherencia). */
+static inline int32_t grados_a_pasos(float grados) {
+  return (int32_t)((grados + (float)offset)
+                   * ((float)(STEPS_POR_REVOLUCION * REDUCTORA) / 360.0f));
+}
+
+static inline float pasos_a_grados(int32_t pasos) {
+  return ((float)pasos * 360.0f
+          / (float)(STEPS_POR_REVOLUCION * REDUCTORA))
+         - (float)offset;
+}
+
 void Ir_a_Grados(float grados) {
-  grados+=offset;
-  Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
+  Ir_a_Posicion(grados_a_pasos(grados));
 }
 
 bool check_angulo_max(){
@@ -319,10 +333,7 @@ int main(void)
       tiempoCoherencia = tiempoActual;
       LWS_Data_t lws_now = LWS_GetData();
       if (lws_now.angle_valid == 1 && lws_now.calibrated == 1) {
-        const float STEPS_PER_DEG =
-            (float)(STEPS_POR_REVOLUCION * REDUCTORA) / 360.0f;
-        float motor_deg =
-            ((float)Stepper_Posicion() / STEPS_PER_DEG) - (float)offset;
+        float motor_deg = pasos_a_grados(Stepper_Posicion());
         float diff = lws_now.angle - motor_deg;
         bool fail =
             (diff > COHERENCE_TOLERANCE_DEG) || (diff < -COHERENCE_TOLERANCE_DEG);
