@@ -107,7 +107,7 @@ void Ir_a_Grados(float grados) {
   Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
 }
 
-bool ckear_angulo_max(){
+bool check_angulo_max(){
   LWS_Data_t lws=LWS_GetData();
   if(lws.angle_valid==1 && lws.calibrated==1){
       if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
@@ -129,7 +129,7 @@ bool Arranque() {
   int iteraciones=0;
   while(Stepper_Moviendose()){
     iteraciones++;
-     if(iteraciones>4000 || ckear_angulo_max()){// 4 segundo para alcanzar la posicion o angulo de emergencia excedido
+     if(iteraciones>4000 || check_angulo_max()){// 4 segundo para alcanzar la posicion o angulo de emergencia excedido
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
       printf("Error en primer fase\n");
       return false;
@@ -270,7 +270,7 @@ int main(void)
     //CAN_Bus_CheckErrors(&hfdcan1);
 
     //Chequeo de angulo de emergencia
-    if(ckear_angulo_max()){
+    if(check_angulo_max()){
       printf("Angulo de emergencia excedido, apagando motor\n");
       while(1){
         HAL_GPIO_TogglePin(GPIOB, D5_Pin);
