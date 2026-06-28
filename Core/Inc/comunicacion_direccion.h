@@ -4,23 +4,23 @@
 #include "main.h"
 
 #define CAN_ID_MOTOR_CTRL              0x10
-#define CAN_ID_ANGULO_CMD              0x20
+#define CAN_ID_ANGLE_CMD               0x20
 #define CAN_ID_DV_DRIVING_DYNAMICS_1   0x500
 
 typedef struct {
-    uint8_t  motor_start;
-    float    angulo_deseado;   // Lo guardamos como float para usarlo fácil en el código
-} CAN_Sistema_t;
+    uint8_t motorStart;
+    float   desiredAngle;   // stored as float for easy use in app code
+} CanSystem;
 
-extern CAN_Sistema_t G_SistemaCAN;
+extern CanSystem gCanSystem;
 
-/* --- Funciones para el EMISOR --- */
-HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state);
-HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
-void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target);
+/* --- TX helpers --- */
+HAL_StatusTypeDef canSendMotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state);
+HAL_StatusTypeDef canSendDesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
+void canSendDrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steerActual, float steerTarget);
 
-/* --- Funciones para el RECEPTOR --- */
-void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data);
+/* --- RX --- */
+void canProcessIncomingFrame(uint32_t identifier, uint8_t *data);
 
 #endif
 
@@ -29,9 +29,9 @@ void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data);
 
 #include "comunicacion_direccion.h"
 
-// Ejemplo de uso:
-CAN_Send_MotorStart(&hfdcan1, 1);       // Arrancar
-CAN_Send_DesiredAngle(&hfdcan1, 180);   // Ir a 180 grados
+// Usage example:
+canSendMotorStart(&hfdcan1, 1);        // start
+canSendDesiredAngle(&hfdcan1, 180);    // go to 180 degrees
 
 
 */

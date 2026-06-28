@@ -95,128 +95,122 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-#define REDUCTORA 1               //Relacion de la reductoa + engranajes
-#define ANGULO_LIMITE_MOTOR 60    //Angulo que el motor no excedera
-#define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
-#define STEPS_POR_REVOLUCION 1600
+#define GEAR_RATIO                1     // gear + reducer ratio
+#define MOTOR_ANGLE_LIMIT_DEG     60    // angle the motor will not exceed
+#define EMERGENCY_ANGLE_LIMIT_DEG 70    // angle that triggers the emergency cut-off
+#define STEPS_PER_REVOLUTION      1600
 
-/* Coherencia stepper-vs-LWS: comprobamos cada COHERENCE_CHECK_PERIOD_MS
- * que el angulo que dice el motor coincide con lo que mide el sensor,
- * mas-menos COHERENCE_TOLERANCE_DEG. Sirve para detectar perdida de
- * pasos / deslizamiento mecanico / sensor atascado sin tener que
- * esperar al limite de emergencia. */
+/* Stepper-vs-LWS coherence check: every COHERENCE_CHECK_PERIOD_MS we
+ * verify that the angle the motor reports matches what the sensor
+ * measures within COHERENCE_TOLERANCE_DEG. Catches lost steps,
+ * mechanical slip, or a stuck sensor without waiting for the emergency
+ * limit. */
 #define COHERENCE_CHECK_PERIOD_MS  500u
 #define COHERENCE_TOLERANCE_DEG    5.0f
 
-int32_t offset=0;
+int32_t offset = 0;
 
-/* Conversiones grados <-> pasos del stepper.  Encapsuladas aqui para no
- * repetir la constante (STEPS_POR_REVOLUCION*REDUCTORA)/360 en varios
- * sitios y para que la suma/resta del offset de homing sea consistente
- * entre las llamadas TX (Ir_a_Grados) y las de lectura (coherencia). */
-static inline int32_t grados_a_pasos(float grados) {
-  return (int32_t)((grados + (float)offset)
-                   * ((float)(STEPS_POR_REVOLUCION * REDUCTORA) / 360.0f));
+/* degrees <-> steps conversions for the stepper. Kept here so the
+ * (STEPS_PER_REVOLUTION*GEAR_RATIO)/360 constant lives in a single
+ * place and the homing offset is applied consistently on both the TX
+ * side (moveToDegrees) and the RX/diagnostic side (coherence check). */
+static inline int32_t degreesToSteps(float degrees) {
+  return (int32_t)((degrees + (float)offset)
+                   * ((float)(STEPS_PER_REVOLUTION * GEAR_RATIO) / 360.0f));
 }
 
-static inline float pasos_a_grados(int32_t pasos) {
-  return ((float)pasos * 360.0f
-          / (float)(STEPS_POR_REVOLUCION * REDUCTORA))
+static inline float stepsToDegrees(int32_t steps) {
+  return ((float)steps * 360.0f
+          / (float)(STEPS_PER_REVOLUTION * GEAR_RATIO))
          - (float)offset;
 }
 
-void Ir_a_Grados(float grados) {
-  Ir_a_Posicion(grados_a_pasos(grados));
+void moveToDegrees(float degrees) {
+  moveToPosition(degreesToSteps(degrees));
 }
 
-bool check_angulo_max(){
-  LWS_Data_t lws=LWS_GetData();
-  if(lws.angle_valid==1 && lws.calibrated==1){
-      if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
-        //Apagar motor por emergencia
-        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-        return true;
-      }
+bool checkMaxAngle(void) {
+  LwsData lws = lwsGetData();
+  if (lws.angleValid == 1 && lws.calibrated == 1) {
+    if (lws.angle > EMERGENCY_ANGLE_LIMIT_DEG || lws.angle < -EMERGENCY_ANGLE_LIMIT_DEG) {
+      // emergency: kill the motor
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+      return true;
+    }
   }
   return false;
 }
 
-bool Arranque() {
-  //Encender motor
+bool startupHoming(void) {
+  // power the motor
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
   HAL_Delay(1000);
-  //Esperar a que llegue a la posicion
-  LWS_Data_t lws=LWS_GetData();
-  Ir_a_Grados(-lws.angle);
-  int iteraciones=0;
-  while(Stepper_Moviendose()){
-    iteraciones++;
-     if(iteraciones>4000 || check_angulo_max()){// 4 segundo para alcanzar la posicion o angulo de emergencia excedido
+  // drive to mechanical zero using the LWS reading
+  LwsData lws = lwsGetData();
+  moveToDegrees(-lws.angle);
+  int iterations = 0;
+  while (stepperIsMoving()) {
+    iterations++;
+    if (iterations > 4000 || checkMaxAngle()) { // 4 s timeout or emergency
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-      printf("Error en primer fase\n");
+      printf("Error in first phase\n");
       return false;
     }
     HAL_Delay(1);
   }
-  offset=-lws.angle;
-  iteraciones=0;
-  printf("Terminado\n");
-  printf("Angulo final:    %c%d.%d grados\r\n",
-               lws.angle < 0 ? '-' : '+',
-               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
-               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
+  offset = -lws.angle;
+  iterations = 0;
+  printf("Done\n");
+  printf("Final angle: %+.1f deg\r\n", lws.angle);
 
 
-  //codifo si es necesario ajustar mas en el futuro
-  /*while(lws.angle>5 || lws.angle<-5){
-    CDC_Logger_Flush();
-    LWS_Data_t lws=LWS_GetData();
+  // kept for future fine-tuning if needed
+  /*while (lws.angle > 5 || lws.angle < -5) {
+    cdcLoggerFlush();
+    LwsData lws = lwsGetData();
 
-    printf("Angulo:    %c%d.%d grados\r\n",
-               lws.angle < 0 ? '-' : '+',
-               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
-               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
+    printf("Angle: %+.1f deg\r\n", lws.angle);
 
-    iteraciones++;
-    if(lws.angle_valid==1 && lws.calibrated==1){
-      if(lws.angle>ANGULO_LIMITE_EMERGENCIA){
-        //Apagar motor por emergencia
+    iterations++;
+    if (lws.angleValid == 1 && lws.calibrated == 1) {
+      if (lws.angle > EMERGENCY_ANGLE_LIMIT_DEG) {
+        // emergency: kill the motor
         HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
         return false;
       }
-      Ir_a_Grados(-lws.angle);
+      moveToDegrees(-lws.angle);
     }
     HAL_Delay(200);
-    if(iteraciones>50){
+    if (iterations > 50) {
       return false;
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
     }
   }*/
-  //printf("terminado\n");
-  //offset=Stepper_Posicion();
+  // printf("done\n");
+  // offset = stepperPosition();
   return true;
 }
 
-void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
+void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs) {
   if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
-  if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,&RxHeader, RxData) != HAL_OK) return;
+  if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0, &RxHeader, RxData) != HAL_OK) return;
 
-  // Cada módulo decide si el frame le pertenece
-  //1. LWS
-  if (LWS_ProcessFrame(RxHeader.Identifier, RxData)) {
-      //LWS_PrintData();
+  // Each module decides whether the frame is for it.
+  // 1. LWS
+  if (lwsProcessFrame(RxHeader.Identifier, RxData)) {
+      // lwsPrintData();
   }
-  //2. CAN_Direccion
-  CAN_Process_IncomingFrame(RxHeader.Identifier, RxData);
+  // 2. steering CAN protocol
+  canProcessIncomingFrame(RxHeader.Identifier, RxData);
 }
 
-float tiempo_seno = 0.0f;
-float amplitud_seno = ANGULO_LIMITE_MOTOR;
-float frecuencia_seno = 0.25f;
-void Actualizar_Seno_Trayectoria(float dt_segundos) {
-  float nueva_posicion = (amplitud_seno * sinf(2.0f * M_PI * frecuencia_seno * tiempo_seno));
-  Ir_a_Grados(nueva_posicion);
-  tiempo_seno += dt_segundos;
+float sineTime = 0.0f;
+float sineAmplitude = MOTOR_ANGLE_LIMIT_DEG;
+float sineFrequency = 0.25f;
+void updateSineTrajectory(float dtSeconds) {
+  float newPosition = (sineAmplitude * sinf(2.0f * M_PI * sineFrequency * sineTime));
+  moveToDegrees(newPosition);
+  sineTime += dtSeconds;
 }
 
 /* USER CODE END 0 */
@@ -259,15 +253,15 @@ int main(void)
   MX_TIM3_Init();
   /* USER CODE BEGIN 2 */
 
-  CDC_Logger_Init();
-  CAN_Bus_Init(&hfdcan1);
-  CAN_Bus_Init(&hfdcan2);
-  CAN_Bus_Init(&hfdcan3);
+  cdcLoggerInit();
+  canBusInit(&hfdcan1);
+  canBusInit(&hfdcan2);
+  canBusInit(&hfdcan3);
 
-  //Rutina de calibracion sensor
-  if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
-    LWS_Calibrate(&hfdcan1);
-    for(int i=0; i<20; i++){
+  // sensor calibration routine
+  if (HAL_GPIO_ReadPin(GPIOB, D3_Pin) == GPIO_PIN_SET) {
+    lwsCalibrate(&hfdcan1);
+    for (int i = 0; i < 20; i++) {
       HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
       HAL_Delay(10);
       HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
@@ -275,88 +269,87 @@ int main(void)
     }
   }
 
-  Stepper_Init();
+  stepperInit();
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  uint32_t tiempoBoton=0;
-  uint32_t tiempoBlink=0;
-  uint32_t tiempoDyn=0;
-  uint32_t tiempoCoherencia=0;
-  bool modoPrueba=false;
-  bool arrancado=false;
-  while (1){
-    CDC_Logger_Flush();
-    //CAN_Bus_CheckErrors(&hfdcan1);
+  uint32_t buttonTime = 0;
+  uint32_t blinkTime = 0;
+  uint32_t dynTxTime = 0;
+  uint32_t coherenceTime = 0;
+  bool testMode = false;
+  bool started = false;
+  while (1) {
+    cdcLoggerFlush();
+    // canBusCheckErrors(&hfdcan1);
 
-    //Chequeo de angulo de emergencia
-    if(check_angulo_max()){
-      printf("Angulo de emergencia excedido, apagando motor\n");
-      while(1){
+    // emergency-angle check
+    if (checkMaxAngle()) {
+      printf("Emergency angle exceeded, killing motor\n");
+      while (1) {
         HAL_GPIO_TogglePin(GPIOB, D5_Pin);
         HAL_Delay(100);
       }
     }
 
-    uint32_t tiempoActual = HAL_GetTick();
-    // Modo prueba desactivado — D3 fisicamente siempre activo
-    (void)tiempoBoton;
-    (void)tiempoBlink;
-    (void)modoPrueba;
+    uint32_t now = HAL_GetTick();
+    // test mode disabled — D3 is physically always active
+    (void)buttonTime;
+    (void)blinkTime;
+    (void)testMode;
 
-    //Modo operativo
-    if(G_SistemaCAN.motor_start){
-      if(!arrancado){
-        arrancado=true;
-        if(!Arranque()){
+    // operational mode
+    if (gCanSystem.motorStart) {
+      if (!started) {
+        started = true;
+        if (!startupHoming()) {
           HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-          //Si no se pudo arrancar, parpadear rapido
-          while(1){
+          // homing failed: fast-blink forever
+          while (1) {
             HAL_GPIO_TogglePin(GPIOB, D5_Pin);
             HAL_Delay(100);
           }
         }
-      }else{
-        Ir_a_Grados(G_SistemaCAN.angulo_deseado);
+      } else {
+        moveToDegrees(gCanSystem.desiredAngle);
       }
-    }else HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    } else {
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    }
 
-    /* Coherencia: con el motor parado, comprobar cada 500 ms que la
-     * posicion que dice tener el stepper coincide con lo que mide el LWS.
-     * Si difieren mas de COHERENCE_TOLERANCE_DEG, encender ERR_STATUS y
-     * loguear por CDC. No corta el motor (eso lo hace check_angulo_max). */
-    if (!Stepper_Moviendose() &&
-        (tiempoActual - tiempoCoherencia) >= COHERENCE_CHECK_PERIOD_MS) {
-      tiempoCoherencia = tiempoActual;
-      LWS_Data_t lws_now = LWS_GetData();
-      if (lws_now.angle_valid == 1 && lws_now.calibrated == 1) {
-        float motor_deg = pasos_a_grados(Stepper_Posicion());
-        float diff = lws_now.angle - motor_deg;
+    /* Coherence: while the motor is idle, every 500 ms verify that the
+     * position the stepper believes it holds matches the LWS reading.
+     * If they differ by more than COHERENCE_TOLERANCE_DEG, raise
+     * ERR_STATUS and log to CDC. Does not kill the motor — that's
+     * checkMaxAngle's job. */
+    if (!stepperIsMoving() &&
+        (now - coherenceTime) >= COHERENCE_CHECK_PERIOD_MS) {
+      coherenceTime = now;
+      LwsData lwsNow = lwsGetData();
+      if (lwsNow.angleValid == 1 && lwsNow.calibrated == 1) {
+        float motorDeg = stepsToDegrees(stepperPosition());
+        float diff = lwsNow.angle - motorDeg;
         bool fail =
             (diff > COHERENCE_TOLERANCE_DEG) || (diff < -COHERENCE_TOLERANCE_DEG);
         HAL_GPIO_WritePin(ERR_STATUS_GPIO_Port, ERR_STATUS_Pin,
                           fail ? GPIO_PIN_SET : GPIO_PIN_RESET);
-        printf("coherencia: motor=%+.1f deg  lws=%+.1f deg  diff=%+.1f deg  %s\n",
-               motor_deg, lws_now.angle, diff, fail ? "FAIL" : "ok");
+        printf("coherence: motor=%+.1f deg  lws=%+.1f deg  diff=%+.1f deg  %s\n",
+               motorDeg, lwsNow.angle, diff, fail ? "FAIL" : "ok");
       }
     }
 
-    HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, stepperIsMoving() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    // Enviar 0x500 a la uDV a 20 Hz
-    if (tiempoActual - tiempoDyn >= 50) {
-        tiempoDyn = tiempoActual;
-        LWS_Data_t lws = LWS_GetData();
-        CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado);
+    // send 0x500 to uDV at 20 Hz
+    if (now - dynTxTime >= 50) {
+        dynTxTime = now;
+        LwsData lws = lwsGetData();
+        canSendDrivingDynamics1(&hfdcan1, lws.angle, gCanSystem.desiredAngle);
     }
-    /* USER CODE END WHILE */
-
-    /* USER CODE BEGIN 3 */
   }
-  /* USER CODE END 3 */
 }
 
 /**
@@ -425,15 +418,12 @@ void SystemClock_Config(void)
   */
 static void MX_ADC3_Init(void)
 {
-
   /* USER CODE BEGIN ADC3_Init 0 */
-
   /* USER CODE END ADC3_Init 0 */
 
   ADC_ChannelConfTypeDef sConfig = {0};
 
   /* USER CODE BEGIN ADC3_Init 1 */
-
   /* USER CODE END ADC3_Init 1 */
 
   /** Common config
@@ -476,9 +466,7 @@ static void MX_ADC3_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN ADC3_Init 2 */
-
   /* USER CODE END ADC3_Init 2 */
-
 }
 
 /**
@@ -490,11 +478,9 @@ static void MX_CORDIC_Init(void)
 {
 
   /* USER CODE BEGIN CORDIC_Init 0 */
-
   /* USER CODE END CORDIC_Init 0 */
 
   /* USER CODE BEGIN CORDIC_Init 1 */
-
   /* USER CODE END CORDIC_Init 1 */
   hcordic.Instance = CORDIC;
   if (HAL_CORDIC_Init(&hcordic) != HAL_OK)
@@ -502,7 +488,6 @@ static void MX_CORDIC_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN CORDIC_Init 2 */
-
   /* USER CODE END CORDIC_Init 2 */
 
 }
@@ -516,11 +501,9 @@ static void MX_FDCAN1_Init(void)
 {
 
   /* USER CODE BEGIN FDCAN1_Init 0 */
-
   /* USER CODE END FDCAN1_Init 0 */
 
   /* USER CODE BEGIN FDCAN1_Init 1 */
-
   /* USER CODE END FDCAN1_Init 1 */
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
@@ -555,9 +538,7 @@ static void MX_FDCAN1_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN1_Init 2 */
-
   /* USER CODE END FDCAN1_Init 2 */
-
 }
 
 /**
@@ -569,11 +550,9 @@ static void MX_FDCAN2_Init(void)
 {
 
   /* USER CODE BEGIN FDCAN2_Init 0 */
-
   /* USER CODE END FDCAN2_Init 0 */
 
   /* USER CODE BEGIN FDCAN2_Init 1 */
-
   /* USER CODE END FDCAN2_Init 1 */
   hfdcan2.Instance = FDCAN2;
   hfdcan2.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
@@ -608,9 +587,7 @@ static void MX_FDCAN2_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN2_Init 2 */
-
   /* USER CODE END FDCAN2_Init 2 */
-
 }
 
 /**
@@ -622,11 +599,9 @@ static void MX_FDCAN3_Init(void)
 {
 
   /* USER CODE BEGIN FDCAN3_Init 0 */
-
   /* USER CODE END FDCAN3_Init 0 */
 
   /* USER CODE BEGIN FDCAN3_Init 1 */
-
   /* USER CODE END FDCAN3_Init 1 */
   hfdcan3.Instance = FDCAN3;
   hfdcan3.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
@@ -661,9 +636,7 @@ static void MX_FDCAN3_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN FDCAN3_Init 2 */
-
   /* USER CODE END FDCAN3_Init 2 */
-
 }
 
 /**
@@ -675,11 +648,9 @@ static void MX_I2C2_Init(void)
 {
 
   /* USER CODE BEGIN I2C2_Init 0 */
-
   /* USER CODE END I2C2_Init 0 */
 
   /* USER CODE BEGIN I2C2_Init 1 */
-
   /* USER CODE END I2C2_Init 1 */
   hi2c2.Instance = I2C2;
   hi2c2.Init.Timing = 0x10B0DCFB;
@@ -709,9 +680,7 @@ static void MX_I2C2_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN I2C2_Init 2 */
-
   /* USER CODE END I2C2_Init 2 */
-
 }
 
 /**
@@ -847,9 +816,7 @@ static void MX_TIM16_Init(void)
     Error_Handler();
   }
   /* USER CODE BEGIN TIM16_Init 2 */
-
   /* USER CODE END TIM16_Init 2 */
-
 }
 
 /**
@@ -941,7 +908,6 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_Init(D3_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
-
   /* USER CODE END MX_GPIO_Init_2 */
 }
 

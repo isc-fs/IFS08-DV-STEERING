@@ -1,108 +1,108 @@
 /* ============================================================
- *  Algoritmo basado en Austin (AccelStepper)
- *  Ecuación 13: cn = cn-1 - (2*cn-1)/(4*n+1)
+ *  Austin (AccelStepper) algorithm
+ *  Eq. 13: cn = cn-1 - (2*cn-1)/(4*n+1)
  * ============================================================ */
 #include "stepper.h"
 #include <math.h>
 
-/* ── Derivados internos ─────────────────────────────────────*/
+/* ── Internal derived constants ────────────────────────────── */
 #define _CMIN  (STEPPER_F_TIMER / STEPPER_MAX_SPEED)
 #define _C0    (0.676f * sqrtf(2.0f / STEPPER_ACCELERATION) * STEPPER_F_TIMER)
 
-/* ── Estado interno ─────────────────────────────────────────*/
-static volatile int32_t  _currentPos = 0;
-static volatile int32_t  _targetPos  = 0;
-static volatile float    _cn         = 0.0f;
-static volatile int32_t  _n          = 0;
-static volatile int8_t   _direction  = 1;
-static volatile uint8_t  _running    = 0;
+/* ── Internal state ────────────────────────────────────────── */
+static volatile int32_t  currentPos = 0;
+static volatile int32_t  targetPos  = 0;
+static volatile float    cn         = 0.0f;
+static volatile int32_t  n          = 0;
+static volatile int8_t   direction  = 1;
+static volatile uint8_t  running    = 0;
 
-/* ── Forward declaration ────────────────────────────────────*/
-static float _computeNewSpeed(void);
+/* ── Forward declaration ───────────────────────────────────── */
+static float computeNewSpeed(void);
 
 /* ============================================================
  *  Init
  * ============================================================ */
-void Stepper_Init(void)
+void stepperInit(void)
 {
-    /* ARPE=1: cambios de ARR se aplican al final del ciclo → sin glitches */
+    /* ARPE=1: ARR updates apply at the end of the cycle, no glitches */
     htim3.Instance->CR1 |= TIM_CR1_ARPE;
 }
 
 /* ============================================================
- *  computeNewSpeed – corazón del algoritmo de Austin
+ *  computeNewSpeed — heart of the Austin algorithm
  * ============================================================ */
-static float _computeNewSpeed(void)
+static float computeNewSpeed(void)
 {
-    int32_t distanceTo  = _targetPos - _currentPos;
-    float   speed_abs   = (_cn > 0.0f) ? (STEPPER_F_TIMER / _cn) : 0.0f;
+    int32_t distanceTo  = targetPos - currentPos;
+    float   speedAbs    = (cn > 0.0f) ? (STEPPER_F_TIMER / cn) : 0.0f;
 
-    /* Pasos necesarios para frenar desde la velocidad actual (Ec. 16) */
-    int32_t stepsToStop = (int32_t)((speed_abs * speed_abs)
+    /* Steps required to brake from current speed (Eq. 16) */
+    int32_t stepsToStop = (int32_t)((speedAbs * speedAbs)
                           / (2.0f * STEPPER_ACCELERATION));
 
-    /* ── Llegamos al destino ── */
+    /* ── Reached destination ── */
     if (distanceTo == 0 && stepsToStop <= 1) {
-        _cn = 0.0f;
-        _n  = 0;
+        cn = 0.0f;
+        n  = 0;
         return 0.0f;
     }
 
     if (distanceTo > 0) {
-        if (_n > 0) {
-            if (stepsToStop >= distanceTo || _direction == -1)
-                _n = -stepsToStop;
-        } else if (_n < 0) {
-            if (stepsToStop < distanceTo && _direction == 1)
-                _n = -_n;
+        if (n > 0) {
+            if (stepsToStop >= distanceTo || direction == -1)
+                n = -stepsToStop;
+        } else if (n < 0) {
+            if (stepsToStop < distanceTo && direction == 1)
+                n = -n;
         }
-        _direction = 1;
+        direction = 1;
     } else {
-        if (_n > 0) {
-            if (stepsToStop >= -distanceTo || _direction == 1)
-                _n = -stepsToStop;
-        } else if (_n < 0) {
-            if (stepsToStop < -distanceTo && _direction == -1)
-                _n = -_n;
+        if (n > 0) {
+            if (stepsToStop >= -distanceTo || direction == 1)
+                n = -stepsToStop;
+        } else if (n < 0) {
+            if (stepsToStop < -distanceTo && direction == -1)
+                n = -n;
         }
-        _direction = -1;
+        direction = -1;
     }
 
-    /* ── Calcular nuevo cn (Ec. 13) ── */
-    if (_n == 0) {
-        _cn = _C0;
+    /* ── Compute new cn (Eq. 13) ── */
+    if (n == 0) {
+        cn = _C0;
     } else {
-        _cn = _cn - ((2.0f * _cn) / ((4.0f * (float)_n) + 1.0f));
-        if (_cn < _CMIN) _cn = _CMIN;
+        cn = cn - ((2.0f * cn) / ((4.0f * (float)n) + 1.0f));
+        if (cn < _CMIN) cn = _CMIN;
     }
-    _n++;
+    n++;
 
-    return _cn;
+    return cn;
 }
 
 /* ============================================================
- *  Ir_a_Posicion
+ *  moveToPosition
  * ============================================================ */
-void Ir_a_Posicion(int32_t posicion_objetivo)
+void moveToPosition(int32_t targetPosition)
 {
-    if (_targetPos == posicion_objetivo) return;
+    if (targetPos == targetPosition) return;
 
     __disable_irq();
-    _targetPos = posicion_objetivo;
+    targetPos = targetPosition;
 
-    if (!_running) {
-        /* Motor parado: calcular primer intervalo y arrancar */
-        float nuevo_cn = _computeNewSpeed();
+    if (!running) {
+        /* Motor stopped: compute first interval and start */
+        float newCn = computeNewSpeed();
 
-        if (nuevo_cn <= 0.0f) {
+        if (newCn <= 0.0f) {
             __enable_irq();
             return;
         }
 
-        uint32_t arr = (uint32_t)nuevo_cn;
+        uint32_t arr = (uint32_t)newCn;
 
         HAL_GPIO_WritePin(GPIOB, DIR_Pin,
-                          (_direction > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+                          (direction > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
         __HAL_TIM_SET_AUTORELOAD(&htim3, arr);
         __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, arr / 2u);
@@ -110,50 +110,50 @@ void Ir_a_Posicion(int32_t posicion_objetivo)
 
         HAL_TIM_PWM_Start(&htim3, TIM_CHANNEL_1);
         HAL_TIM_Base_Start_IT(&htim3);
-        _running = 1;
+        running = 1;
     }
-    /* Si ya está en marcha, la ISR recalcula en el próximo paso */
+    /* If already running, the ISR will recompute on the next step */
 
     __enable_irq();
 }
 
 /* ============================================================
- *  Esperar_Motor  (solo para uso con escalones)
+ *  waitForMotor  (use only for step-wise moves)
  * ============================================================ */
-void Esperar_Motor(void)
+void waitForMotor(void)
 {
-    while (_running) __WFI();
+    while (running) __WFI();
 }
 
 /* ============================================================
  *  Getters
  * ============================================================ */
-int32_t Stepper_Posicion(void)   { return _currentPos; }
-uint8_t Stepper_Moviendose(void) { return _running;    }
+int32_t stepperPosition(void)   { return currentPos; }
+uint8_t stepperIsMoving(void)   { return running;    }
 
 /* ============================================================
- *  ISR – llamada por HAL desde stm32h7xx_it.c
+ *  ISR — called by HAL from stm32h7xx_it.c
  * ============================================================ */
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
     if (htim->Instance != TIM3) return;
 
-    /* Ejecutar el paso */
-    _currentPos += _direction;
+    /* Execute the step */
+    currentPos += direction;
     HAL_GPIO_WritePin(GPIOB, DIR_Pin,
-                      (_direction > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+                      (direction > 0) ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    /* Calcular siguiente intervalo */
-    float nuevo_cn = _computeNewSpeed();
+    /* Compute next interval */
+    float newCn = computeNewSpeed();
 
-    if (nuevo_cn <= 0.0f) {
-        _running = 0;
+    if (newCn <= 0.0f) {
+        running = 0;
         HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
         HAL_TIM_Base_Stop_IT(&htim3);
         return;
     }
 
-    uint32_t arr = (uint32_t)nuevo_cn;
+    uint32_t arr = (uint32_t)newCn;
     __HAL_TIM_SET_AUTORELOAD(&htim3, arr);
     __HAL_TIM_SET_COMPARE(&htim3, TIM_CHANNEL_1, arr / 2u);
 }

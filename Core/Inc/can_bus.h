@@ -5,7 +5,7 @@
 #include "stm32h7xx_hal_fdcan.h"
 #include <stdint.h>
 
-HAL_StatusTypeDef CAN_Bus_Init(FDCAN_HandleTypeDef *hfdcan);
-void CAN_Bus_CheckErrors(FDCAN_HandleTypeDef *hfdcan);
+HAL_StatusTypeDef canBusInit(FDCAN_HandleTypeDef *hfdcan);
+void canBusCheckErrors(FDCAN_HandleTypeDef *hfdcan);
 
 #endif

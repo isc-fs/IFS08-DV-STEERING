@@ -7,8 +7,8 @@
 
 #define CDC_QUEUE_SIZE  512
 
-void CDC_Logger_Init(void);
-void CDC_Logger_Push(const uint8_t *data, uint16_t len);
-void CDC_Logger_Flush(void);
+void cdcLoggerInit(void);
+void cdcLoggerPush(const uint8_t *data, uint16_t len);
+void cdcLoggerFlush(void);
 
 #endif

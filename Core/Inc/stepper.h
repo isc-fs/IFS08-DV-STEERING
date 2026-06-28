@@ -1,5 +1,5 @@
 /* ============================================================
- *  Algoritmo basado en Austin (AccelStepper)
+ *  Stepper driver — Austin (AccelStepper) trapezoidal profile
  * ============================================================ */
 #ifndef STEPPER_H
 #define STEPPER_H
@@ -9,55 +9,50 @@
 
 extern TIM_HandleTypeDef htim3;
 
-/* ── Parámetros – ajusta según tu sistema ─────────────────────
+/* ── Tunables ────────────────────────────────────────────────
  *
  *  PSC=91, f_bus=192MHz → f_timer = 192MHz/92 = 2.086MHz
  *
- *  MAX_SPEED    : velocidad máxima en pasos/seg
- *                 Sube hasta que el motor pierda pasos, luego baja un 20%
+ *  MAX_SPEED    : maximum speed in steps/sec.
+ *                 Raise it until the motor starts losing steps,
+ *                 then back off ~20%.
  *
- *  ACCELERATION : pasos/seg² — cuánto tarda en llegar a MAX_SPEED
- *                 Baja si el motor vibra en las rampas
+ *  ACCELERATION : steps/sec^2 — how fast we ramp up to MAX_SPEED.
+ *                 Lower it if the motor vibrates on the ramps.
  *
- *  Ejemplo con tus valores:
+ *  Example with the values below:
  *    MAX_SPEED=5000, ACCELERATION=2000
- *    → tarda 2.5 seg en llegar a velocidad máxima
- *    → distancia de frenado = 5000²/(2×2000) = 6250 pasos
+ *    → takes 2.5 s to reach max speed
+ *    → braking distance = 5000^2 / (2*2000) = 6250 steps
  * ──────────────────────────────────────────────────────────── */
-#define STEPPER_F_TIMER      2086956.0f   /* 192MHz / (PSC+1=92)  */
-#define STEPPER_MAX_SPEED    320000.0f      /* pasos/seg            */
-#define STEPPER_ACCELERATION 300000.0f      /* pasos/seg²           */
+#define STEPPER_F_TIMER      2086956.0f   /* 192MHz / (PSC+1=92) */
+#define STEPPER_MAX_SPEED    320000.0f    /* steps/sec           */
+#define STEPPER_ACCELERATION 300000.0f    /* steps/sec^2         */
 
-/* ── API pública ─────────────────────────────────────────────*/
+/* ── Public API ────────────────────────────────────────────── */
 
-/**
- * Llamar UNA VEZ en main() después de MX_TIM3_Init().
- */
-void Stepper_Init(void);
+/** Call ONCE in main() after MX_TIM3_Init(). */
+void stepperInit(void);
 
 /**
- * Mover el motor a una posición absoluta en pasos.
- * Se puede llamar continuamente (bucle de control, señal senoidal, etc.)
- * El motor acelera/frena automáticamente.
+ * Move the motor to an absolute position in steps.
+ * Safe to call continuously (control loop, sine sweep, etc.).
+ * Accel / decel are handled automatically.
  *
- * @param posicion_objetivo  Posición destino en pasos (puede ser negativa)
+ * @param targetPosition  destination position in steps (may be negative)
  */
-void Ir_a_Posicion(int32_t posicion_objetivo);
+void moveToPosition(int32_t targetPosition);
 
 /**
- * Bloquea hasta que el motor llega al destino.
- * Usar solo con escalones, NO en bucles de control continuo.
+ * Block until the motor reaches the destination.
+ * Use only with step-wise moves, NOT inside continuous control loops.
  */
-void Esperar_Motor(void);
+void waitForMotor(void);
 
-/**
- * Devuelve la posición actual del motor en pasos.
- */
-int32_t Stepper_Posicion(void);
+/** Returns the current motor position in steps. */
+int32_t stepperPosition(void);
 
-/**
- * Devuelve 1 si el motor está en movimiento, 0 si está parado.
- */
-uint8_t Stepper_Moviendose(void);
+/** Returns 1 if the motor is moving, 0 if stopped. */
+uint8_t stepperIsMoving(void);
 
 #endif /* STEPPER_H */

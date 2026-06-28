@@ -4,10 +4,10 @@
 #define LWS_CAN_ID_STATUS  0x2B0
 #define LWS_CAN_ID_CONFIG  0x7C0
 
-static LWS_Data_t lws_data = {0};
+static LwsData lwsData = {0};
 
-static HAL_StatusTypeDef LWS_SendCCW(FDCAN_HandleTypeDef *hfdcan,
-                                      uint8_t ccw_value)
+static HAL_StatusTypeDef lwsSendCcw(FDCAN_HandleTypeDef *hfdcan,
+                                    uint8_t ccwValue)
 {
     FDCAN_TxHeaderTypeDef TxHeader = {0};
     uint8_t TxData[2] = {0};
@@ -22,82 +22,77 @@ static HAL_StatusTypeDef LWS_SendCCW(FDCAN_HandleTypeDef *hfdcan,
     TxHeader.TxEventFifoControl  = FDCAN_NO_TX_EVENTS;
     TxHeader.MessageMarker       = 0;
 
-    TxData[0] = ccw_value & 0x07;
+    TxData[0] = ccwValue & 0x07;
     TxData[1] = 0x00;
 
     return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, TxData);
 }
 
-uint8_t LWS_ProcessFrame(uint32_t can_id, uint8_t *data)
+uint8_t lwsProcessFrame(uint32_t canId, uint8_t *data)
 {
-    if (can_id != LWS_CAN_ID_STATUS) return 0;
+    if (canId != LWS_CAN_ID_STATUS) return 0;
 
     // Status (byte 3)
-    uint8_t status   = data[3];
-    lws_data.ok          = (status >> 0) & 0x01;
-    lws_data.calibrated  = (status >> 1) & 0x01;
-    lws_data.trimmed     = (status >> 2) & 0x01;
+    uint8_t status      = data[3];
+    lwsData.ok          = (status >> 0) & 0x01;
+    lwsData.calibrated  = (status >> 1) & 0x01;
+    lwsData.trimmed     = (status >> 2) & 0x01;
 
-    // Ángulo (bytes 0-1, Little Endian, int16, resolución 0.1°)
-    uint16_t raw_u       = ((uint16_t)data[1] << 8) | data[0];
-    int16_t  raw_angle   = (int16_t)raw_u;
-    lws_data.angle_valid = (raw_u != 0x7FFF);
-    lws_data.angle       = lws_data.angle_valid ? raw_angle * 0.1f : 0.0f;
+    // Angle (bytes 0-1, little endian, int16, 0.1 deg resolution)
+    uint16_t rawU       = ((uint16_t)data[1] << 8) | data[0];
+    int16_t  rawAngle   = (int16_t)rawU;
+    lwsData.angleValid  = (rawU != 0x7FFF);
+    lwsData.angle       = lwsData.angleValid ? rawAngle * 0.1f : 0.0f;
 
-    // Velocidad (byte 2, int8, resolución 4°/s)
-    lws_data.speed_valid = (data[2] != 0xFF);
-    lws_data.speed       = lws_data.speed_valid ? (int8_t)data[2] * 4.0f : 0.0f;
+    // Speed (byte 2, int8, 4 deg/s resolution)
+    lwsData.speedValid  = (data[2] != 0xFF);
+    lwsData.speed       = lwsData.speedValid ? (int8_t)data[2] * 4.0f : 0.0f;
 
     return 1;
 }
 
-HAL_StatusTypeDef LWS_Calibrate(FDCAN_HandleTypeDef *hfdcan)
+HAL_StatusTypeDef lwsCalibrate(FDCAN_HandleTypeDef *hfdcan)
 {
-    printf("=== Calibracion LWS: pon el volante RECTO ===\r\n");
+    printf("=== LWS calibration: keep the wheel STRAIGHT ===\r\n");
     HAL_Delay(2000);
 
-    if (LWS_SendCCW(hfdcan, 0x05) != HAL_OK) {
+    if (lwsSendCcw(hfdcan, 0x05) != HAL_OK) {
         printf("ERROR: CCW=0x05 (reset cal)\r\n");
         return HAL_ERROR;
     }
-    printf("1/2: Reset calibracion OK\r\n");
+    printf("1/2: calibration reset OK\r\n");
     HAL_Delay(200);
 
-    if (LWS_SendCCW(hfdcan, 0x03) != HAL_OK) {
+    if (lwsSendCcw(hfdcan, 0x03) != HAL_OK) {
         printf("ERROR: CCW=0x03 (set zero)\r\n");
         return HAL_ERROR;
     }
-    printf("2/2: Cero fijado OK\r\n");
-    printf("=== Calibracion completada ===\r\n");
+    printf("2/2: zero locked in OK\r\n");
+    printf("=== calibration done ===\r\n");
 
     return HAL_OK;
 }
 
-LWS_Data_t LWS_GetData(void)
+LwsData lwsGetData(void)
 {
-    return lws_data;
+    return lwsData;
 }
 
-void LWS_PrintData(void)
+void lwsPrintData(void)
 {
     printf("--- LWS ---\r\n");
 
-    if (lws_data.angle_valid)
-        printf("Angulo:    %c%d.%d grados\r\n",
-               lws_data.angle < 0 ? '-' : '+',
-               (int)( lws_data.angle < 0 ? -lws_data.angle : lws_data.angle),
-               (int)((lws_data.angle < 0 ? -lws_data.angle : lws_data.angle) * 10) % 10);
+    if (lwsData.angleValid)
+        printf("Angle:     %+.1f deg\r\n", lwsData.angle);
     else
-        printf("Angulo:    NO VALIDO\r\n");
+        printf("Angle:     INVALID\r\n");
 
-    if (lws_data.speed_valid)
-        printf("Velocidad: %c%d grados/s\r\n",
-               lws_data.speed < 0 ? '-' : '+',
-               (int)(lws_data.speed < 0 ? -lws_data.speed : lws_data.speed));
+    if (lwsData.speedValid)
+        printf("Speed:     %+.0f deg/s\r\n", lwsData.speed);
     else
-        printf("Velocidad: NO VALIDA\r\n");
+        printf("Speed:     INVALID\r\n");
 
     printf("Status: OK=%d CAL=%d TRIM=%d\r\n",
-           lws_data.ok, lws_data.calibrated, lws_data.trimmed);
+           lwsData.ok, lwsData.calibrated, lwsData.trimmed);
     printf("-----------\r\n");
 }
