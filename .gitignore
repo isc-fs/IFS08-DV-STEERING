@@ -53,3 +53,9 @@ dkms.conf
 
 #build results
 build/
+
+# Claude Code
+CLAUDE.md
+.claude/
+.claude-mem/
+.mcp.json
