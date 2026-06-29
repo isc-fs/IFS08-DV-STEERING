@@ -17,7 +17,7 @@ extern CAN_Sistema_t G_SistemaCAN;
 /* --- Funciones para el EMISOR --- */
 HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state);
 HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
-void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target);
+void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor);
 
 /* --- Funciones para el RECEPTOR --- */
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data);

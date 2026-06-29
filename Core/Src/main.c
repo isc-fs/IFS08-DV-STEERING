@@ -309,7 +309,8 @@ int main(void)
     if (tiempoActual - tiempoDyn >= 50) {
         tiempoDyn = tiempoActual;
         LWS_Data_t lws = LWS_GetData();
-        CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado);
+        float angulo_motor = (float)Stepper_Posicion() * (360.0f / (STEPS_POR_REVOLUCION * REDUCTORA));
+        CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, angulo_motor);
     }
     /* USER CODE END WHILE */
 
