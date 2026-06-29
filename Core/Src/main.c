@@ -95,7 +95,7 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-#define REDUCTORA 1               //Relacion de la reductoa + engranajes
+#define REDUCTORA 20               //Relacion de la reductoa + engranajes
 #define ANGULO_LIMITE_MOTOR 60    //Angulo que el motor no excedera
 #define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
 #define STEPS_POR_REVOLUCION 1600
