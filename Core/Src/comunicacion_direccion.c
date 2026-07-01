@@ -40,7 +40,7 @@ HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle
     return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
-void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor) {
+void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor, int8_t estado_motor) {
     FDCAN_TxHeaderTypeDef TxHeader;
     uint8_t data[8] = {0};
 
@@ -50,6 +50,8 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
     data[3] = (uint8_t)(int8_t)(steer_target * 2.0f);
     // bit 32-39: Steering_angle_motor (stepper), signed, escala 0.5 deg/bit
     data[4] = (uint8_t)(int8_t)(steer_motor * 2.0f);
+    // bit 40-47: Estado motor, signed: ESTADO_MOTOR_OFF/ON/EMERGENCIA
+    data[5] = (uint8_t)estado_motor;
 
     Prepare_TxHeader(&TxHeader, CAN_ID_DV_DRIVING_DYNAMICS_1, FDCAN_DLC_BYTES_8);
     HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);

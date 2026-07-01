@@ -1,0 +1,88 @@
+#include "lws_sensor.h"
+#include "hal_fakes.h"
+#include "test_framework.h"
+
+#define LWS_CAN_ID_STATUS 0x2B0
+#define LWS_CAN_ID_CONFIG 0x7C0
+
+static void build_frame(uint8_t *data, int16_t raw_angle, uint8_t raw_speed, uint8_t ok, uint8_t calibrated, uint8_t trimmed) {
+    data[0] = (uint8_t)(raw_angle & 0xFF);
+    data[1] = (uint8_t)((raw_angle >> 8) & 0xFF);
+    data[2] = raw_speed;
+    data[3] = (uint8_t)((ok & 0x01) | ((calibrated & 0x01) << 1) | ((trimmed & 0x01) << 2));
+}
+
+static void test_wrong_can_id_ignored(void) {
+    Fake_HAL_Reset();
+    uint8_t data[4];
+    build_frame(data, 100, 10, 1, 1, 0);
+    TEST_CHECK(LWS_ProcessFrame(0x123, data) == 0);
+}
+
+static void test_valid_frame_parses_angle_speed_status(void) {
+    Fake_HAL_Reset();
+    uint8_t data[4];
+    build_frame(data, 123, 10, 1, 1, 0); /* 12.3 deg, 40 deg/s */
+
+    TEST_CHECK(LWS_ProcessFrame(LWS_CAN_ID_STATUS, data) == 1);
+
+    LWS_Data_t lws = LWS_GetData();
+    TEST_CHECK_NEAR(lws.angle, 12.3f, 0.01f);
+    TEST_CHECK(lws.angle_valid == 1);
+    TEST_CHECK_NEAR(lws.speed, 40.0f, 0.01f);
+    TEST_CHECK(lws.speed_valid == 1);
+    TEST_CHECK(lws.ok == 1);
+    TEST_CHECK(lws.calibrated == 1);
+    TEST_CHECK(lws.trimmed == 0);
+}
+
+static void test_negative_angle(void) {
+    Fake_HAL_Reset();
+    uint8_t data[4];
+    build_frame(data, -150, 0, 1, 1, 0); /* -15.0 deg */
+
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_Data_t lws = LWS_GetData();
+    TEST_CHECK_NEAR(lws.angle, -15.0f, 0.01f);
+    TEST_CHECK(lws.angle_valid == 1);
+}
+
+static void test_angle_sentinel_invalid(void) {
+    Fake_HAL_Reset();
+    uint8_t data[4];
+    build_frame(data, (int16_t)0x7FFF, 10, 1, 1, 0);
+
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_Data_t lws = LWS_GetData();
+    TEST_CHECK(lws.angle_valid == 0);
+    TEST_CHECK_NEAR(lws.angle, 0.0f, 0.001f);
+}
+
+static void test_speed_sentinel_invalid(void) {
+    Fake_HAL_Reset();
+    uint8_t data[4];
+    build_frame(data, 50, 0xFF, 1, 1, 0);
+
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_Data_t lws = LWS_GetData();
+    TEST_CHECK(lws.speed_valid == 0);
+    TEST_CHECK_NEAR(lws.speed, 0.0f, 0.001f);
+}
+
+static void test_calibrate_sends_two_can_frames(void) {
+    Fake_HAL_Reset();
+    TEST_CHECK(LWS_Calibrate(NULL) == HAL_OK);
+    TEST_CHECK(fake_can_tx_count == 2);
+    /* Last frame sent is the "set zero" command (CCW=0x03) */
+    TEST_CHECK(fake_can_tx_last.identifier == LWS_CAN_ID_CONFIG);
+    TEST_CHECK((fake_can_tx_last.data[0] & 0x07) == 0x03);
+}
+
+TEST_MAIN_BEGIN()
+    TEST_RUN(test_wrong_can_id_ignored);
+    TEST_RUN(test_valid_frame_parses_angle_speed_status);
+    TEST_RUN(test_negative_angle);
+    TEST_RUN(test_angle_sentinel_invalid);
+    TEST_RUN(test_speed_sentinel_invalid);
+    TEST_RUN(test_calibrate_sends_two_can_frames);
+TEST_MAIN_END()

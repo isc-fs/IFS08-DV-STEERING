@@ -23,7 +23,21 @@ cmake --preset Release && cmake --build build/Release
 
 The output is `build/Debug/DIRECION.elf`. Flash with STM32CubeProgrammer or an ST-Link probe. `compile_commands.json` is generated at `build/Debug/` and picked up automatically by clangd (see `.clangd`).
 
-There are no unit tests — validation is done on the bench with the actual hardware.
+Motion correctness (does the stepper actually reach the commanded angle, does homing converge) can only be validated on the bench with the real hardware. The pure-logic pieces (CAN packing/parsing, LWS frame parsing, angle-limit and divergence safety checks, the acceleration algorithm) have a native host test suite — see [Testing](#testing).
+
+## Testing
+
+`tests/` is a **separate, host-native** CMake project (not part of the ARM firmware build) that compiles the actual production `.c` files against a minimal fake HAL (`tests/fakes/`) instead of the real STM32 HAL, so the safety-critical logic can run and be asserted on without hardware.
+
+```bash
+cmake -S tests -B tests/build
+cmake --build tests/build
+ctest --test-dir tests/build --output-on-failure
+```
+
+Covered: `comunicacion_direccion.c` (CAN packing/parsing), `lws_sensor.c` (LWS frame parsing), `stepper.c` (the Austin acceleration algorithm, driven by manually invoking `HAL_TIM_PeriodElapsedCallback`), and `direccion_control.c` (angle-limit and motor/LWS-divergence safety checks). Not covered: `main.c`'s peripheral init boilerplate, USB CDC, and anything that needs real timing or the physical motor.
+
+Because several of these modules keep state in file-scope statics with no reset hook (`stepper.c`'s motion state, `direccion_control.c`'s divergence debounce timer), their test files run scenarios as one continuous narrative per process rather than independent isolated cases — see the comments at the top of `tests/test_stepper.c` and `tests/test_direccion_control.c` before adding new cases.
 
 ## Architecture
 
@@ -35,22 +49,26 @@ The firmware is single-threaded (bare-metal, no RTOS). The main loop runs contin
 |---|---|---|
 | **stepper** | `Core/Src/stepper.c`, `Core/Inc/stepper.h` | Acceleration/deceleration algorithm (Austin/AccelStepper, Eq. 13/16). TIM3 PWM generates STEP pulses; DIR pin controls direction. All motion state is volatile and updated inside `HAL_TIM_PeriodElapsedCallback`. |
 | **lws_sensor** | `Core/Src/lws_sensor.c`, `Core/Inc/lws_sensor.h` | Steering-wheel angle sensor (LWS). Parses frames from CAN ID `0x2B0`; calibration writes to `0x7C0`. Exposes `LWS_Data_t` (angle in °, speed in °/s, validity flags). |
-| **comunicacion_direccion** | `Core/Src/comunicacion_direccion.c`, `Core/Inc/comunicacion_direccion.h` | CAN protocol for the steering system. Receives motor-start (`0x10`, 1 byte) and desired-angle (`0x20`, `int32 × 100` LE) commands into global `G_SistemaCAN`. Sends `CAN_Send_DrivingDynamics1` (`0x500`) at 20 Hz on FDCAN1 with LWS angle, target angle, and motor angle each packed as `int8 × 2` (0.5°/bit). |
+| **comunicacion_direccion** | `Core/Src/comunicacion_direccion.c`, `Core/Inc/comunicacion_direccion.h` | CAN protocol for the steering system. Receives motor-start (`0x10`, 1 byte) and desired-angle (`0x20`, `int32 × 100` LE) commands into global `G_SistemaCAN`. Sends `CAN_Send_DrivingDynamics1` (`0x500`) at 20 Hz on FDCAN1 with LWS angle, target angle, and motor angle each packed as `int8 × 2` (0.5°/bit), plus a signed motor-status byte (`ESTADO_MOTOR_OFF`/`_ON`/`_EMERGENCIA`). |
 | **can_bus** | `Core/Src/can_bus.c`, `Core/Inc/can_bus.h` | FDCAN1 init helper — sets up pass-all filter, starts the peripheral, enables RX FIFO0 interrupt. |
 | **cdc_print** | `Core/Src/cdc_print.c`, `Core/Inc/cdc_print.h` | Routes `printf` over USB CDC (HS). Implements a circular queue (`CDC_QUEUE_SIZE` bytes) and a `_write` syscall override. Must call `CDC_Logger_Flush()` each loop iteration to drain the queue. |
+| **direccion_control** | `Core/Src/direccion_control.c`, `Core/Inc/direccion_control.h` | Angle-limit and safety logic, extracted out of `main.c` so it's unit-testable without the CubeMX peripheral-init boilerplate: `Ir_a_Grados` (saturates + applies calibration `offset` + commands the stepper), `ckear_angulo_max`/`angulo_supera_recentrado` (LWS-based limit checks), `Angulo_Motor_Centrado`, and `motor_lws_diverge` (debounced motor-vs-LWS divergence detector). `main.c` calls into this module; behavior is unchanged from when it lived inline. |
 
 ### Main control flow (`Core/Src/main.c`)
 
 1. **Startup**: initialise HAL, clocks, peripherals, USB CDC, all three FDCAN buses, then optionally calibrate the LWS if the D3 button is held on boot.
-2. **`Arranque()`**: homing routine — enables motor driver (D6 pin), moves to the angle that cancels the current LWS reading, waits up to 4 s (4000 × 1 ms polling) for the stepper to reach centre. Sets the software `offset` so that "0 degrees" maps to the physical centre. On failure or on an exceeded emergency angle, it disables the motor and blinks D5 forever.
-3. **Main loop**:
+2. **`Arranque()`**: homing routine — enables motor driver (D6 pin), moves to the angle that cancels the current LWS reading, waits up to 4 s (4000 × 1 ms polling) for the stepper to reach centre. Sets the software `offset` so that "0 degrees" maps to the physical centre. On failure it calls `Apagar_Y_Parpadear_Para_Siempre()`.
+3. **`Apagar_Y_Parpadear_Para_Siempre()`**: the single absolute-cutoff path — disables the motor driver (D6), then loops forever toggling D5 and broadcasting `0x500` with `ESTADO_MOTOR_EMERGENCIA` every 100 ms. Never returns; requires a physical reset. All fault paths (emergency angle, motor/LWS divergence, failed homing, exhausted recentering) funnel through this instead of duplicating the blink loop.
+4. **Main loop**:
    - Flush CDC log buffer.
-   - Emergency check (`ckear_angulo_max`): if `|angle| > ANGULO_LIMITE_EMERGENCIA`, disable motor and blink D5 forever (halts the loop).
+   - Emergency check (`ckear_angulo_max`): if `|angle| > ANGULO_LIMITE_EMERGENCIA`, call `Apagar_Y_Parpadear_Para_Siempre()`.
+   - Divergence check (`motor_lws_diverge`): compares the motor's believed angle (`Angulo_Motor_Centrado()`, stepper position minus `offset`) against the independent LWS reading. If they differ by more than `DIVERGENCIA_ANGULO_MAX` for longer than `DIVERGENCIA_TIEMPO_MS`, treats it as sustained step loss and calls `Apagar_Y_Parpadear_Para_Siempre()`.
+   - Recentre check (`angulo_supera_recentrado`): if `|angle| > ANGULO_LIMITE_RECENTRADO`, calls `Recentrar_Y_Apagar()`, which tries to drive back to 0° before ultimately calling `Apagar_Y_Parpadear_Para_Siempre()`.
    - The sinusoidal test-trajectory helper (`Actualizar_Seno_Trayectoria`) still exists but is currently **not called** from the loop — test mode is disabled (D3 is treated as always active); the old timing variables are kept only to silence unused-variable warnings.
    - **Operational mode**: when `G_SistemaCAN.motor_start` is set, call `Arranque()` once then track `G_SistemaCAN.angulo_deseado` each loop iteration via `Ir_a_Grados()`; otherwise the motor driver is held disabled.
    - D4 pin mirrors `Stepper_Moviendose()` as a motion indicator.
-   - Every 50 ms (20 Hz), broadcasts `CAN_Send_DrivingDynamics1` (`0x500`) on FDCAN1 with the current LWS angle, desired angle, and actual motor angle (derived from `Stepper_Posicion()`).
-4. **`HAL_FDCAN_RxFifo0Callback`** (ISR): dispatches every incoming frame to both `LWS_ProcessFrame` and `CAN_Process_IncomingFrame`. All three FDCAN instances share the same callback.
+   - Every 50 ms (20 Hz), broadcasts `CAN_Send_DrivingDynamics1` (`0x500`) on FDCAN1 with the current LWS angle, desired angle, actual motor angle (`Angulo_Motor_Centrado()`), and motor status (`ESTADO_MOTOR_ON`/`_OFF` based on `motor_start`).
+5. **`HAL_FDCAN_RxFifo0Callback`** (ISR): dispatches every incoming frame to both `LWS_ProcessFrame` and `CAN_Process_IncomingFrame`. All three FDCAN instances share the same callback.
 
 ### Key constants (tune these for the physical hardware)
 
@@ -58,10 +76,12 @@ The firmware is single-threaded (bare-metal, no RTOS). The main loop runs contin
 |---|---|---|
 | `STEPPER_MAX_SPEED` | `stepper.h` | Max step rate (steps/s). Increase until motor loses steps, then back off 20%. |
 | `STEPPER_ACCELERATION` | `stepper.h` | Step rate² ramp. Decrease if motor vibrates on ramps. |
-| `REDUCTORA` | `main.c` | Gearbox + sprocket ratio. Multiply by drive-chain reduction when gear ratio changes. |
-| `STEPS_POR_REVOLUCION` | `main.c` | Microstepping × 200 full steps/rev. Must match stepper driver DIP switches. |
-| `ANGULO_LIMITE_MOTOR` | `main.c` | Soft limit for commanded angle (60°). |
-| `ANGULO_LIMITE_EMERGENCIA` | `main.c` | Hard limit; motor is cut and firmware halts if exceeded (70°). |
+| `REDUCTORA` | `direccion_control.h` | Gearbox + sprocket ratio. Multiply by drive-chain reduction when gear ratio changes. |
+| `STEPS_POR_REVOLUCION` | `direccion_control.h` | Microstepping × 200 full steps/rev. Must match stepper driver DIP switches. |
+| `ANGULO_LIMITE_MOTOR` | `direccion_control.h` | Soft limit for commanded angle (60°). |
+| `ANGULO_LIMITE_EMERGENCIA` | `direccion_control.h` | Hard limit; motor is cut and firmware halts if exceeded (70°). |
+| `DIVERGENCIA_ANGULO_MAX` | `direccion_control.h` | Max tolerated gap (°) between motor-believed angle and LWS reading before suspecting step loss (8°); tune on the bench. |
+| `DIVERGENCIA_TIEMPO_MS` | `direccion_control.h` | How long the divergence must persist before it's treated as a fault (1500 ms) — covers the accel/decel ramp. |
 
 ## Branch & PR workflow
 

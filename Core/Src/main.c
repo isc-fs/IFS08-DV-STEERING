@@ -38,6 +38,7 @@
 #include <sys/_intsup.h>
 #include <stdbool.h>
 #include "comunicacion_direccion.h"
+#include "direccion_control.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -95,43 +96,15 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-#define REDUCTORA 20               //Relacion de la reductoa + engranajes
-#define ANGULO_LIMITE_MOTOR 60    //Angulo que el motor no excedera
-#define ANGULO_LIMITE_RECENTRADO (ANGULO_LIMITE_MOTOR + 5)  //Si se supera, se intenta volver a 0 antes de apagar
-#define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
-#define STEPS_POR_REVOLUCION 1600
-#define RECENTRADO_TIMEOUT_ITER 4000  //~4s de margen para volver a 0, igual que Arranque()
-
-int32_t offset=0;
-
-void Ir_a_Grados(float grados) {
-  //Satura el angulo pedido al maximo permitido, sin bloquear el sentido contrario
-  if (grados > ANGULO_LIMITE_MOTOR) grados = ANGULO_LIMITE_MOTOR;
-  else if (grados < -ANGULO_LIMITE_MOTOR) grados = -ANGULO_LIMITE_MOTOR;
-  grados+=offset;
-  Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
-}
-
-bool ckear_angulo_max(){
-  LWS_Data_t lws=LWS_GetData();
-  if(lws.angle_valid==1 && lws.calibrated==1){
-      if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
-        //Apagar motor por emergencia
-        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-        return true;
-      }
+// Corte absoluto: apaga el driver, avisa a uDV por CAN y parpadea D5 para siempre (requiere reset fisico). No retorna.
+void Apagar_Y_Parpadear_Para_Siempre(){
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+  while(1){
+    HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+    LWS_Data_t lws = LWS_GetData();
+    CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), ESTADO_MOTOR_EMERGENCIA);
+    HAL_Delay(100);
   }
-  return false;
-}
-
-bool angulo_supera_recentrado(){
-  LWS_Data_t lws=LWS_GetData();
-  if(lws.angle_valid==1 && lws.calibrated==1){
-      if(lws.angle>ANGULO_LIMITE_RECENTRADO || lws.angle<-ANGULO_LIMITE_RECENTRADO){
-        return true;
-      }
-  }
-  return false;
 }
 
 bool Arranque() {
@@ -203,12 +176,8 @@ void Recentrar_Y_Apagar() {
     iteraciones++;
   }
   //Recentrado logrado, agotado o abortado: en cualquier caso, apagar y avisar
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
   printf("Angulo de recentrado excedido, motor apagado\n");
-  while(1){
-    HAL_GPIO_TogglePin(GPIOB, D5_Pin);
-    HAL_Delay(100);
-  }
+  Apagar_Y_Parpadear_Para_Siempre();
 }
 
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
@@ -300,7 +269,6 @@ int main(void)
   uint32_t tiempoBlink=0;
   uint32_t tiempoDyn=0;
   bool modoPrueba=false;
-  bool arrancado=false;
   while (1){
     CDC_Logger_Flush();
     //CAN_Bus_CheckErrors(&hfdcan1);
@@ -308,10 +276,13 @@ int main(void)
     //Chequeo de angulo de emergencia (corte absoluto, sin intentar moverse)
     if(ckear_angulo_max()){
       printf("Angulo de emergencia excedido, apagando motor\n");
-      while(1){
-        HAL_GPIO_TogglePin(GPIOB, D5_Pin);
-        HAL_Delay(100);
-      }
+      Apagar_Y_Parpadear_Para_Siempre();
+    }
+
+    //Chequeo de divergencia motor vs LWS (perdida de pasos sostenida): corte absoluto
+    if(motor_lws_diverge()){
+      printf("Divergencia motor/LWS sostenida, apagando motor\n");
+      Apagar_Y_Parpadear_Para_Siempre();
     }
 
     //Chequeo de angulo de recentrado (maximo + margen): intenta volver a 0 antes de apagar
@@ -331,12 +302,8 @@ int main(void)
       if(!arrancado){
         arrancado=true;
         if(!Arranque()){
-          HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-          //Si no se pudo arrancar, parpadear rapido
-          while(1){
-            HAL_GPIO_TogglePin(GPIOB, D5_Pin);
-            HAL_Delay(100);
-          }
+          //Si no se pudo arrancar, apagar y parpadear
+          Apagar_Y_Parpadear_Para_Siempre();
         }
       }else{
         Ir_a_Grados(G_SistemaCAN.angulo_deseado);
@@ -351,8 +318,8 @@ int main(void)
     if (tiempoActual - tiempoDyn >= 50) {
         tiempoDyn = tiempoActual;
         LWS_Data_t lws = LWS_GetData();
-        float angulo_motor = (float)Stepper_Posicion() * (360.0f / (STEPS_POR_REVOLUCION * REDUCTORA));
-        CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, angulo_motor);
+        int8_t estado_motor = G_SistemaCAN.motor_start ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
+        CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), estado_motor);
     }
     /* USER CODE END WHILE */
 
