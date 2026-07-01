@@ -97,12 +97,17 @@ static void MX_TIM3_Init(void);
 
 #define REDUCTORA 20               //Relacion de la reductoa + engranajes
 #define ANGULO_LIMITE_MOTOR 60    //Angulo que el motor no excedera
+#define ANGULO_LIMITE_RECENTRADO (ANGULO_LIMITE_MOTOR + 5)  //Si se supera, se intenta volver a 0 antes de apagar
 #define ANGULO_LIMITE_EMERGENCIA 70  //Angulo en el que se apaga el motor por emergencia
 #define STEPS_POR_REVOLUCION 1600
+#define RECENTRADO_TIMEOUT_ITER 4000  //~4s de margen para volver a 0, igual que Arranque()
 
 int32_t offset=0;
 
 void Ir_a_Grados(float grados) {
+  //Satura el angulo pedido al maximo permitido, sin bloquear el sentido contrario
+  if (grados > ANGULO_LIMITE_MOTOR) grados = ANGULO_LIMITE_MOTOR;
+  else if (grados < -ANGULO_LIMITE_MOTOR) grados = -ANGULO_LIMITE_MOTOR;
   grados+=offset;
   Ir_a_Posicion((int32_t)(grados*((STEPS_POR_REVOLUCION*REDUCTORA)/360.f)));
 }
@@ -113,6 +118,16 @@ bool ckear_angulo_max(){
       if(lws.angle>ANGULO_LIMITE_EMERGENCIA || lws.angle<-ANGULO_LIMITE_EMERGENCIA){
         //Apagar motor por emergencia
         HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+        return true;
+      }
+  }
+  return false;
+}
+
+bool angulo_supera_recentrado(){
+  LWS_Data_t lws=LWS_GetData();
+  if(lws.angle_valid==1 && lws.calibrated==1){
+      if(lws.angle>ANGULO_LIMITE_RECENTRADO || lws.angle<-ANGULO_LIMITE_RECENTRADO){
         return true;
       }
   }
@@ -173,6 +188,27 @@ bool Arranque() {
   //printf("terminado\n");
   //offset=Stepper_Posicion();
   return true;
+}
+
+void Recentrar_Y_Apagar() {
+  //Se ha superado el maximo + margen: intentar volver a 0 grados antes de apagar
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  Ir_a_Grados(0);
+  int iteraciones=0;
+  while(Stepper_Moviendose()){
+    if(iteraciones>RECENTRADO_TIMEOUT_ITER || ckear_angulo_max()){
+      break; // timeout o angulo de emergencia absoluto: abortar el intento
+    }
+    HAL_Delay(1);
+    iteraciones++;
+  }
+  //Recentrado logrado, agotado o abortado: en cualquier caso, apagar y avisar
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+  printf("Angulo de recentrado excedido, motor apagado\n");
+  while(1){
+    HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+    HAL_Delay(100);
+  }
 }
 
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
@@ -269,13 +305,19 @@ int main(void)
     CDC_Logger_Flush();
     //CAN_Bus_CheckErrors(&hfdcan1);
 
-    //Chequeo de angulo de emergencia
+    //Chequeo de angulo de emergencia (corte absoluto, sin intentar moverse)
     if(ckear_angulo_max()){
       printf("Angulo de emergencia excedido, apagando motor\n");
       while(1){
         HAL_GPIO_TogglePin(GPIOB, D5_Pin);
         HAL_Delay(100);
       }
+    }
+
+    //Chequeo de angulo de recentrado (maximo + margen): intenta volver a 0 antes de apagar
+    if(angulo_supera_recentrado()){
+      printf("Angulo de recentrado excedido, volviendo a 0 grados\n");
+      Recentrar_Y_Apagar();
     }
 
     uint32_t tiempoActual = HAL_GetTick();
