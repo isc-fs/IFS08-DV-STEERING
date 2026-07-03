@@ -52,6 +52,12 @@ void Ir_a_Posicion(int32_t posicion_objetivo);
 void Stepper_Stop(void);
 
 /**
+ * Pone a cero la posicion actual y el objetivo. Usar al iniciar un
+ * homing para referir el centrado a la posicion fisica actual.
+ */
+void Stepper_ResetPos(void);
+
+/**
  * Bloquea hasta que el motor llega al destino.
  * Usar solo con escalones, NO en bucles de control continuo.
  */

@@ -8,6 +8,14 @@ static LWS_Data_t lws_data = {0};
 static volatile uint32_t lws_last_rx_ms = 0;   // sello de tiempo del ultimo 0x2B0
 static volatile uint8_t  lws_visto = 0;        // 1 tras recibir el primer frame
 
+// Espera activa por HAL_GetTick (sin HAL_Delay). Solo se usa en LWS_Calibrate,
+// que es una rutina interactiva de arranque previa al bucle de control.
+static void lws_espera_ms(uint32_t ms)
+{
+    uint32_t t0 = HAL_GetTick();
+    while ((HAL_GetTick() - t0) < ms) { /* spin */ }
+}
+
 static HAL_StatusTypeDef LWS_SendCCW(FDCAN_HandleTypeDef *hfdcan,
                                       uint8_t ccw_value)
 {
@@ -73,14 +81,14 @@ bool LWS_Sano(void)
 HAL_StatusTypeDef LWS_Calibrate(FDCAN_HandleTypeDef *hfdcan)
 {
     printf("=== Calibracion LWS: pon el volante RECTO ===\r\n");
-    HAL_Delay(2000);
+    lws_espera_ms(2000);
 
     if (LWS_SendCCW(hfdcan, 0x05) != HAL_OK) {
         printf("ERROR: CCW=0x05 (reset cal)\r\n");
         return HAL_ERROR;
     }
     printf("1/2: Reset calibracion OK\r\n");
-    HAL_Delay(200);
+    lws_espera_ms(200);
 
     if (LWS_SendCCW(hfdcan, 0x03) != HAL_OK) {
         printf("ERROR: CCW=0x03 (set zero)\r\n");

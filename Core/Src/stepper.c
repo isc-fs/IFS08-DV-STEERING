@@ -137,6 +137,20 @@ void Stepper_Stop(void)
 }
 
 /* ============================================================
+ *  Stepper_ResetPos – pone a cero la referencia de posicion
+ *  Usar al iniciar un homing para que "0 pasos" sea la posicion
+ *  fisica actual (asi el homing funciona igual en el primer
+ *  arranque y en los re-arranques posteriores).
+ * ============================================================ */
+void Stepper_ResetPos(void)
+{
+    __disable_irq();
+    _currentPos = 0;
+    _targetPos  = 0;
+    __enable_irq();
+}
+
+/* ============================================================
  *  Esperar_Motor  (solo para uso con escalones)
  * ============================================================ */
 void Esperar_Motor(void)

@@ -44,6 +44,15 @@
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 
+// Estados de la maquina no bloqueante de la direccion.
+typedef enum {
+  DIR_INACTIVO = 0,   // motor apagado, esperando motor_start
+  DIR_SETTLE,         // driver habilitado, esperando asentamiento antes de mover
+  DIR_HOMING,         // moviendo al centro, esperando llegada
+  DIR_OPERATIVO,      // homado: siguiendo angulo_deseado con supervision de seguridad
+  DIR_RECENTRANDO     // volviendo a 0 tras superar el limite de recentrado, antes de apagar
+} EstadoDireccion_t;
+
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -96,12 +105,19 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+/* Espera activa por HAL_GetTick (sin HAL_Delay). Solo para secuencias de
+ * arranque previas al bucle de control; NUNCA en el camino de control. */
+static void Espera_ms(uint32_t ms){
+  uint32_t t0 = HAL_GetTick();
+  while ((HAL_GetTick() - t0) < ms) { /* spin */ }
+}
+
 /* IWDG independiente por registro (el modulo HAL IWDG no esta vendorizado en
  * este repo). Reloj LSI ~32 kHz, prescaler /32 -> 1 kHz, reload 2000 -> ~2 s.
- * El timeout se elige >2x el mayor bloqueo sin refresco (el HAL_Delay(1000) del
- * arranque, que ademas se refresca justo antes), con margen para la tolerancia
- * del LSI. El watchdog fuerza un reset si el bucle principal se cuelga con el
- * motor energizado; al arrancar tras el reset D6 queda en bajo y motor_start=0.
+ * El bucle de control es no bloqueante, asi que basta con refrescar una vez por
+ * iteracion; el margen de 2 s cubre holgadamente la peor iteracion y la
+ * tolerancia del LSI. Un cuelgue con el motor energizado fuerza un reset; al
+ * arrancar tras el reset D6 queda en bajo y motor_start=0.
  * TODO: migrar a IWDG1 nativo de CubeMX (.ioc) en un cambio posterior. */
 static void IWDG_Start(void){
   IWDG1->KR  = 0x00005555u;   // habilitar acceso a PR/RLR
@@ -115,108 +131,22 @@ static inline void IWDG_Refresh(void){ IWDG1->KR = 0x0000AAAAu; }
 
 // Corte absoluto: para el motor (driver + generacion de pulsos STEP), avisa a
 // uDV por CAN y parpadea D5 para siempre (requiere reset fisico). No retorna.
+// Espera activa sin HAL_Delay: temporiza el parpadeo/TX por HAL_GetTick.
 void Apagar_Y_Parpadear_Para_Siempre(){
   Stepper_Stop();                                   // cesa la ISR de TIM3: no mas pulsos STEP
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
   arrancado = false;
+  uint32_t t_blink = HAL_GetTick();
   while(1){
     IWDG_Refresh();                       // halt intencional: seguimos vivos y refrescamos
-    HAL_GPIO_TogglePin(GPIOB, D5_Pin);
-    LWS_Data_t lws = LWS_GetData();
-    CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), ESTADO_MOTOR_EMERGENCIA);
-    HAL_Delay(100);
-  }
-}
-
-bool Arranque() {
-  // No homar a ciegas: el LWS debe estar sano (valido, calibrado y vigente),
-  // porque el offset de centrado se fija a partir de su lectura.
-  if(!LWS_Sano()){
-    printf("Arranque abortado: LWS no disponible\n");
-    return false;
-  }
-  //Esperar a que llegue a la posicion
-  LWS_Data_t lws=LWS_GetData();
-  // Si el volante esta parado mas alla del limite blando, el motor no puede
-  // centrarlo (Ir_a_Grados satura a +-ANGULO_LIMITE_MOTOR) y el offset quedaria
-  // descuadrado. Rechazar el arranque en vez de homar con un cero falso.
-  if(lws.angle > ANGULO_LIMITE_MOTOR || lws.angle < -ANGULO_LIMITE_MOTOR){
-    printf("Arranque abortado: volante fuera del limite (%d)\n", (int)lws.angle);
-    return false;
-  }
-  //Encender motor
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
-  IWDG_Refresh();          // refrescar antes del bloqueo de 1 s para no disparar el watchdog
-  HAL_Delay(1000);
-  IWDG_Refresh();
-  Ir_a_Grados(-lws.angle);
-  int iteraciones=0;
-  while(Stepper_Moviendose()){
-    IWDG_Refresh();
-    iteraciones++;
-     if(iteraciones>4000 || ckear_angulo_max()){// 4 segundo para alcanzar la posicion o angulo de emergencia excedido
-      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-      Stepper_Stop();
-      printf("Error en primer fase\n");
-      return false;
+    uint32_t now = HAL_GetTick();
+    if(now - t_blink >= 100u){
+      t_blink = now;
+      HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+      LWS_Data_t lws = LWS_GetData();
+      CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), ESTADO_MOTOR_EMERGENCIA);
     }
-    HAL_Delay(1);
   }
-  offset=-lws.angle;
-  iteraciones=0;
-  printf("Terminado\n");
-  printf("Angulo final:    %c%d.%d grados\r\n",
-               lws.angle < 0 ? '-' : '+',
-               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
-               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
-
-
-  //codifo si es necesario ajustar mas en el futuro
-  /*while(lws.angle>5 || lws.angle<-5){
-    CDC_Logger_Flush();
-    LWS_Data_t lws=LWS_GetData();
-
-    printf("Angulo:    %c%d.%d grados\r\n",
-               lws.angle < 0 ? '-' : '+',
-               (int)( lws.angle < 0 ? -lws.angle : lws.angle),
-               (int)((lws.angle < 0 ? -lws.angle : lws.angle) * 10) % 10);
-
-    iteraciones++;
-    if(lws.angle_valid==1 && lws.calibrated==1){
-      if(lws.angle>ANGULO_LIMITE_EMERGENCIA){
-        //Apagar motor por emergencia
-        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-        return false;
-      }
-      Ir_a_Grados(-lws.angle);
-    }
-    HAL_Delay(200);
-    if(iteraciones>50){
-      return false;
-      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
-    }
-  }*/
-  //printf("terminado\n");
-  //offset=Stepper_Posicion();
-  return true;
-}
-
-void Recentrar_Y_Apagar() {
-  //Se ha superado el maximo + margen: intentar volver a 0 grados antes de apagar
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
-  Ir_a_Grados(0);
-  int iteraciones=0;
-  while(Stepper_Moviendose()){
-    IWDG_Refresh();
-    if(iteraciones>RECENTRADO_TIMEOUT_ITER || ckear_angulo_max()){
-      break; // timeout o angulo de emergencia absoluto: abortar el intento
-    }
-    HAL_Delay(1);
-    iteraciones++;
-  }
-  //Recentrado logrado, agotado o abortado: en cualquier caso, apagar y avisar
-  printf("Angulo de recentrado excedido, motor apagado\n");
-  Apagar_Y_Parpadear_Para_Siempre();
 }
 
 void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs){
@@ -296,14 +226,14 @@ int main(void)
   CAN_Bus_Init(&hfdcan2);
   CAN_Bus_Init(&hfdcan3);
 
-  //Rutina de calibracion sensor
+  //Rutina de calibracion sensor (solo en arranque, previa al bucle)
   if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
     LWS_Calibrate(&hfdcan1);
     for(int i=0; i<20; i++){
       HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
-      HAL_Delay(10);
+      Espera_ms(10);
       HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
-      HAL_Delay(20);
+      Espera_ms(20);
     }
   }
 
@@ -318,78 +248,124 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  uint32_t tiempoBoton=0;
-  uint32_t tiempoBlink=0;
+  // Maquina de estados NO BLOQUEANTE: el bucle no usa HAL_Delay, asi que las
+  // comprobaciones de seguridad corren en cada iteracion incluso durante el
+  // homing y el recentrado. Los tiempos se miden con HAL_GetTick.
   uint32_t tiempoDyn=0;
-  bool modoPrueba=false;
+  uint32_t t_estado=0;          // sello de tiempo de entrada al estado actual (settle/homing/recentrado)
+  float homing_grados=0.0f;     // angulo a cancelar, capturado al iniciar el homing
+  EstadoDireccion_t estado = DIR_INACTIVO;
   while (1){
     CDC_Logger_Flush();
     IWDG_Refresh();                       // patea el watchdog (motor energizado -> el cuelgue provoca reset)
     //CAN_Bus_CheckErrors(&hfdcan1);
 
-    uint32_t tiempoActual = HAL_GetTick();
-    // Modo prueba desactivado — D3 fisicamente siempre activo
-    (void)tiempoBoton;
-    (void)tiempoBlink;
-    (void)modoPrueba;
+    uint32_t now = HAL_GetTick();
 
-    //Modo operativo
-    if(G_SistemaCAN.motor_start){
-      if(!arrancado){
-        arrancado=true;
-        if(!Arranque()){
-          //Si no se pudo arrancar, apagar y parpadear
-          Apagar_Y_Parpadear_Para_Siempre();
-        }
-        // Homing recien completado: dar a la uDV una ventana completa antes de
-        // exigir comandos, para no cortar por el silencio durante el arranque.
-        CAN_MarcarComandoFresco();
-      }else{
-        // --- Supervision de seguridad (solo con motor homado y en marcha) ---
-        // Perdida del LWS (caido, sin calibrar o frame no vigente): corte absoluto
-        if(!LWS_Sano()){
-          printf("LWS no disponible en marcha, apagando motor\n");
-          Apagar_Y_Parpadear_Para_Siempre();
-        }
-        // Perdida del enlace de control (uDV muerta / silencio): corte absoluto
-        if(CAN_ComandoExpirado()){
-          printf("Comando uDV expirado, apagando motor\n");
-          Apagar_Y_Parpadear_Para_Siempre();
-        }
-        // Angulo de emergencia (corte absoluto)
-        if(ckear_angulo_max()){
-          printf("Angulo de emergencia excedido, apagando motor\n");
-          Apagar_Y_Parpadear_Para_Siempre();
-        }
-        // Divergencia motor vs LWS (perdida de pasos sostenida): corte absoluto
-        if(motor_lws_diverge()){
-          printf("Divergencia motor/LWS sostenida, apagando motor\n");
-          Apagar_Y_Parpadear_Para_Siempre();
-        }
-        // Angulo de recentrado (maximo + margen): intenta volver a 0 antes de apagar
-        if(angulo_supera_recentrado()){
-          printf("Angulo de recentrado excedido, volviendo a 0 grados\n");
-          Recentrar_Y_Apagar();
-        }
-        // Seguir el angulo deseado
-        Ir_a_Grados(G_SistemaCAN.angulo_deseado);
+    if(!G_SistemaCAN.motor_start){
+      // Motor desactivado: parada limpia desde cualquier estado y re-homing al reactivar.
+      if(estado != DIR_INACTIVO){
+        Stepper_Stop();
+        arrancado=false;
+        estado = DIR_INACTIVO;
       }
-    }else{
-      // Motor desactivado: parar la ISR y exigir re-homing en el proximo arranque
-      // (evita reanudar el seguimiento con una posicion desincronizada del volante).
-      if(arrancado){ Stepper_Stop(); arrancado=false; }
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    }else{
+      switch(estado){
+        case DIR_INACTIVO:
+          // Iniciar arranque solo con LWS sano; sin el, no se puede homar.
+          if(LWS_Sano()){
+            LWS_Data_t lws = LWS_GetData();
+            // Volante fuera del limite blando: el motor no puede centrarlo -> fallo.
+            if(lws.angle > ANGULO_LIMITE_MOTOR || lws.angle < -ANGULO_LIMITE_MOTOR){
+              printf("Arranque abortado: volante fuera del limite (%d)\n", (int)lws.angle);
+              Apagar_Y_Parpadear_Para_Siempre();
+            }
+            HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);   // habilitar driver
+            Stepper_ResetPos();                                // referencia de homing limpia
+            offset = 0.0f;
+            homing_grados = -lws.angle;
+            t_estado = now;
+            estado = DIR_SETTLE;
+          }else{
+            HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+          }
+          break;
+
+        case DIR_SETTLE:
+          // Espera de asentamiento del driver antes de mover (no bloqueante).
+          if(!LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
+          if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
+          if(now - t_estado >= HOMING_SETTLE_MS){
+            Ir_a_Grados(homing_grados);   // mover a cancelar el angulo del volante
+            t_estado = now;
+            estado = DIR_HOMING;
+          }
+          break;
+
+        case DIR_HOMING:
+          // Esperar (no bloqueante) a que el motor alcance el centro.
+          if(!LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
+          if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
+          if(now - t_estado > HOMING_TIMEOUT_MS){
+            printf("Homing sin exito, apagando motor\n");
+            Apagar_Y_Parpadear_Para_Siempre();
+          }
+          if(!Stepper_Moviendose()){
+            offset = homing_grados;        // fijar el centro logico
+            arrancado = true;
+            CAN_MarcarComandoFresco();     // ventana completa para el primer comando uDV
+            printf("Homing terminado\n");
+            estado = DIR_OPERATIVO;
+          }
+          break;
+
+        case DIR_OPERATIVO:
+          // Supervision de seguridad en cada iteracion (motor homado y en marcha).
+          if(!LWS_Sano()){                 // LWS caido/sin calibrar/no vigente
+            printf("LWS no disponible en marcha, apagando motor\n");
+            Apagar_Y_Parpadear_Para_Siempre();
+          }
+          if(CAN_ComandoExpirado()){       // uDV muerta / silencio
+            printf("Comando uDV expirado, apagando motor\n");
+            Apagar_Y_Parpadear_Para_Siempre();
+          }
+          if(ckear_angulo_max()){          // angulo de emergencia
+            printf("Angulo de emergencia excedido, apagando motor\n");
+            Apagar_Y_Parpadear_Para_Siempre();
+          }
+          if(motor_lws_diverge()){         // perdida de pasos sostenida
+            printf("Divergencia motor/LWS sostenida, apagando motor\n");
+            Apagar_Y_Parpadear_Para_Siempre();
+          }
+          if(angulo_supera_recentrado()){  // pasar a recentrado antes de apagar
+            printf("Angulo de recentrado excedido, volviendo a 0 grados\n");
+            Ir_a_Grados(0);
+            t_estado = now;
+            estado = DIR_RECENTRANDO;
+          }else{
+            Ir_a_Grados(G_SistemaCAN.angulo_deseado);   // seguir el angulo deseado
+          }
+          break;
+
+        case DIR_RECENTRANDO:
+          // Intento no bloqueante de volver a 0; luego corte absoluto en cualquier caso.
+          if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
+          if(!Stepper_Moviendose() || now - t_estado > RECENTRADO_TIMEOUT_MS){
+            printf("Recentrado terminado, apagando motor\n");
+            Apagar_Y_Parpadear_Para_Siempre();
+          }
+          break;
+      }
     }
-
-
 
     HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
     // Enviar 0x500 a la uDV a 20 Hz
-    if (tiempoActual - tiempoDyn >= 50) {
-        tiempoDyn = tiempoActual;
+    if (now - tiempoDyn >= 50) {
+        tiempoDyn = now;
         LWS_Data_t lws = LWS_GetData();
-        int8_t estado_motor = G_SistemaCAN.motor_start ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
+        int8_t estado_motor = (estado != DIR_INACTIVO) ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
         CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), estado_motor);
     }
     /* USER CODE END WHILE */

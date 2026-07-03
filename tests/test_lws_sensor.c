@@ -110,7 +110,9 @@ static void test_short_lws_frame_rejected(void) {
 
 static void test_calibrate_sends_two_can_frames(void) {
     Fake_HAL_Reset();
+    Fake_HAL_SetAutoAdvance(100);   // que las esperas activas de calibracion terminen
     TEST_CHECK(LWS_Calibrate(NULL) == HAL_OK);
+    Fake_HAL_SetAutoAdvance(0);
     TEST_CHECK(fake_can_tx_count == 2);
     /* Last frame sent is the "set zero" command (CCW=0x03) */
     TEST_CHECK(fake_can_tx_last.identifier == LWS_CAN_ID_CONFIG);

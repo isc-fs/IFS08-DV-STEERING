@@ -24,6 +24,10 @@ extern int fake_can_tx_count;
 /* --- HAL_GetTick control ---------------------------------------------- */
 void Fake_HAL_SetTick(uint32_t ms);
 void Fake_HAL_AdvanceTick(uint32_t delta_ms);
+/* Auto-avance del tick en cada llamada a HAL_GetTick (0 = desactivado, por
+ * defecto). Necesario para que las esperas activas por tick de las rutinas de
+ * arranque (p. ej. LWS_Calibrate) terminen bajo test. */
+void Fake_HAL_SetAutoAdvance(uint32_t delta);
 
 /* Clears all captured state and resets the fake tick to 0. */
 void Fake_HAL_Reset(void);
