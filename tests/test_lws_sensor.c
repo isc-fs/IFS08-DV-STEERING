@@ -16,7 +16,7 @@ static void test_wrong_can_id_ignored(void) {
     Fake_HAL_Reset();
     uint8_t data[4];
     build_frame(data, 100, 10, 1, 1, 0);
-    TEST_CHECK(LWS_ProcessFrame(0x123, data) == 0);
+    TEST_CHECK(LWS_ProcessFrame(0x123, data, 4) == 0);
 }
 
 static void test_valid_frame_parses_angle_speed_status(void) {
@@ -24,7 +24,7 @@ static void test_valid_frame_parses_angle_speed_status(void) {
     uint8_t data[4];
     build_frame(data, 123, 10, 1, 1, 0); /* 12.3 deg, 40 deg/s */
 
-    TEST_CHECK(LWS_ProcessFrame(LWS_CAN_ID_STATUS, data) == 1);
+    TEST_CHECK(LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4) == 1);
 
     LWS_Data_t lws = LWS_GetData();
     TEST_CHECK_NEAR(lws.angle, 12.3f, 0.01f);
@@ -41,7 +41,7 @@ static void test_negative_angle(void) {
     uint8_t data[4];
     build_frame(data, -150, 0, 1, 1, 0); /* -15.0 deg */
 
-    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
     LWS_Data_t lws = LWS_GetData();
     TEST_CHECK_NEAR(lws.angle, -15.0f, 0.01f);
     TEST_CHECK(lws.angle_valid == 1);
@@ -52,7 +52,7 @@ static void test_angle_sentinel_invalid(void) {
     uint8_t data[4];
     build_frame(data, (int16_t)0x7FFF, 10, 1, 1, 0);
 
-    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
     LWS_Data_t lws = LWS_GetData();
     TEST_CHECK(lws.angle_valid == 0);
     TEST_CHECK_NEAR(lws.angle, 0.0f, 0.001f);
@@ -63,10 +63,49 @@ static void test_speed_sentinel_invalid(void) {
     uint8_t data[4];
     build_frame(data, 50, 0xFF, 1, 1, 0);
 
-    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
     LWS_Data_t lws = LWS_GetData();
     TEST_CHECK(lws.speed_valid == 0);
     TEST_CHECK_NEAR(lws.speed, 0.0f, 0.001f);
+}
+
+static void test_staleness_and_health_gate(void) {
+    // Nota: los estaticos del modulo (lws_visto/lws_last_rx) persisten entre
+    // tests (no hay hook de reset), asi que no se puede afirmar el estado
+    // "sin ningun frame todavia" a mitad de la narrativa; se verifican el
+    // timeout y el gate de calibracion, que si son deterministas aqui.
+    Fake_HAL_Reset();
+    uint8_t data[4];
+    build_frame(data, 100, 10, 1, 1, 0);   // valido + calibrado
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
+    TEST_CHECK(LWS_Fresca() == true);
+    TEST_CHECK(LWS_Sano() == true);
+
+    // Pasado el timeout sin nuevos frames: se vuelve no vigente -> no sano
+    Fake_HAL_AdvanceTick(LWS_TIMEOUT_MS + 1);
+    TEST_CHECK(LWS_Fresca() == false);
+    TEST_CHECK(LWS_Sano() == false);
+
+    // Un frame valido pero sin calibrar tampoco es sano
+    Fake_HAL_Reset();
+    build_frame(data, 100, 10, 1, 0, 0);   // calibrated=0
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
+    TEST_CHECK(LWS_Fresca() == true);
+    TEST_CHECK(LWS_Sano() == false);
+}
+
+static void test_short_lws_frame_rejected(void) {
+    Fake_HAL_Reset();
+    uint8_t good[4];
+    build_frame(good, 100, 10, 1, 1, 0);   // 10.0 deg valido
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, good, 4);
+
+    uint8_t corto[4];
+    build_frame(corto, 500, 10, 1, 1, 0);  // 50.0 deg, pero llega truncado
+    TEST_CHECK(LWS_ProcessFrame(LWS_CAN_ID_STATUS, corto, 3) == 0);  // DLC<4 -> ignorar
+    // El angulo no debe haberse actualizado a partir del frame corto
+    LWS_Data_t lws = LWS_GetData();
+    TEST_CHECK_NEAR(lws.angle, 10.0f, 0.01f);
 }
 
 static void test_calibrate_sends_two_can_frames(void) {
@@ -84,5 +123,7 @@ TEST_MAIN_BEGIN()
     TEST_RUN(test_negative_angle);
     TEST_RUN(test_angle_sentinel_invalid);
     TEST_RUN(test_speed_sentinel_invalid);
+    TEST_RUN(test_staleness_and_health_gate);
+    TEST_RUN(test_short_lws_frame_rejected);
     TEST_RUN(test_calibrate_sends_two_can_frames);
 TEST_MAIN_END()

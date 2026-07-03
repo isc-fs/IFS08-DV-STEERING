@@ -96,10 +96,31 @@ static void MX_TIM3_Init(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
-// Corte absoluto: apaga el driver, avisa a uDV por CAN y parpadea D5 para siempre (requiere reset fisico). No retorna.
+/* IWDG independiente por registro (el modulo HAL IWDG no esta vendorizado en
+ * este repo). Reloj LSI ~32 kHz, prescaler /32 -> 1 kHz, reload 2000 -> ~2 s.
+ * El timeout se elige >2x el mayor bloqueo sin refresco (el HAL_Delay(1000) del
+ * arranque, que ademas se refresca justo antes), con margen para la tolerancia
+ * del LSI. El watchdog fuerza un reset si el bucle principal se cuelga con el
+ * motor energizado; al arrancar tras el reset D6 queda en bajo y motor_start=0.
+ * TODO: migrar a IWDG1 nativo de CubeMX (.ioc) en un cambio posterior. */
+static void IWDG_Start(void){
+  IWDG1->KR  = 0x00005555u;   // habilitar acceso a PR/RLR
+  IWDG1->PR  = 3u;            // prescaler /32 -> 1 kHz
+  IWDG1->RLR = 2000u;         // ~2 s
+  while (IWDG1->SR != 0u) {}  // esperar a que se apliquen PR/RLR
+  IWDG1->KR  = 0x0000AAAAu;   // recargar
+  IWDG1->KR  = 0x0000CCCCu;   // arrancar (habilita LSI)
+}
+static inline void IWDG_Refresh(void){ IWDG1->KR = 0x0000AAAAu; }
+
+// Corte absoluto: para el motor (driver + generacion de pulsos STEP), avisa a
+// uDV por CAN y parpadea D5 para siempre (requiere reset fisico). No retorna.
 void Apagar_Y_Parpadear_Para_Siempre(){
+  Stepper_Stop();                                   // cesa la ISR de TIM3: no mas pulsos STEP
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+  arrancado = false;
   while(1){
+    IWDG_Refresh();                       // halt intencional: seguimos vivos y refrescamos
     HAL_GPIO_TogglePin(GPIOB, D5_Pin);
     LWS_Data_t lws = LWS_GetData();
     CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), ESTADO_MOTOR_EMERGENCIA);
@@ -108,17 +129,34 @@ void Apagar_Y_Parpadear_Para_Siempre(){
 }
 
 bool Arranque() {
-  //Encender motor
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
-  HAL_Delay(1000);
+  // No homar a ciegas: el LWS debe estar sano (valido, calibrado y vigente),
+  // porque el offset de centrado se fija a partir de su lectura.
+  if(!LWS_Sano()){
+    printf("Arranque abortado: LWS no disponible\n");
+    return false;
+  }
   //Esperar a que llegue a la posicion
   LWS_Data_t lws=LWS_GetData();
+  // Si el volante esta parado mas alla del limite blando, el motor no puede
+  // centrarlo (Ir_a_Grados satura a +-ANGULO_LIMITE_MOTOR) y el offset quedaria
+  // descuadrado. Rechazar el arranque en vez de homar con un cero falso.
+  if(lws.angle > ANGULO_LIMITE_MOTOR || lws.angle < -ANGULO_LIMITE_MOTOR){
+    printf("Arranque abortado: volante fuera del limite (%d)\n", (int)lws.angle);
+    return false;
+  }
+  //Encender motor
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  IWDG_Refresh();          // refrescar antes del bloqueo de 1 s para no disparar el watchdog
+  HAL_Delay(1000);
+  IWDG_Refresh();
   Ir_a_Grados(-lws.angle);
   int iteraciones=0;
   while(Stepper_Moviendose()){
+    IWDG_Refresh();
     iteraciones++;
      if(iteraciones>4000 || ckear_angulo_max()){// 4 segundo para alcanzar la posicion o angulo de emergencia excedido
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+      Stepper_Stop();
       printf("Error en primer fase\n");
       return false;
     }
@@ -169,6 +207,7 @@ void Recentrar_Y_Apagar() {
   Ir_a_Grados(0);
   int iteraciones=0;
   while(Stepper_Moviendose()){
+    IWDG_Refresh();
     if(iteraciones>RECENTRADO_TIMEOUT_ITER || ckear_angulo_max()){
       break; // timeout o angulo de emergencia absoluto: abortar el intento
     }
@@ -184,13 +223,23 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
   if ((RxFifo0ITs & FDCAN_IT_RX_FIFO0_NEW_MESSAGE) == 0) return;
   if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,&RxHeader, RxData) != HAL_OK) return;
 
+  // Discriminacion de bus: el LWS y los comandos de la uDV viven en FDCAN1
+  // (es el bus por el que la direccion transmite 0x500 y calibra el LWS).
+  // Ignorar trafico de FDCAN2/FDCAN3 para que una ID 0x10/0x20 ajena en otro
+  // bus del coche no pueda arrancar el motor ni mandar un angulo.
+  if (hfdcan->Instance != FDCAN1) return;
+
+  // Numero de bytes de datos del frame. En RX el HAL deja RxHeader.DataLength
+  // como el DLC crudo (0..15); para CAN clasico (<=8) coincide con los bytes.
+  uint8_t len = (uint8_t)RxHeader.DataLength;
+
   // Cada módulo decide si el frame le pertenece
   //1. LWS
-  if (LWS_ProcessFrame(RxHeader.Identifier, RxData)) {
+  if (LWS_ProcessFrame(RxHeader.Identifier, RxData, len)) {
       //LWS_PrintData();
   }
   //2. CAN_Direccion
-  CAN_Process_IncomingFrame(RxHeader.Identifier, RxData);
+  CAN_Process_IncomingFrame(RxHeader.Identifier, RxData, len);
 }
 
 float tiempo_seno = 0.0f;
@@ -261,6 +310,10 @@ int main(void)
   Stepper_Init();
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
+  // Arrancar el watchdog tras la calibracion (que bloquea >2 s) y antes del
+  // bucle: a partir de aqui un cuelgue con el motor energizado fuerza un reset.
+  IWDG_Start();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -271,25 +324,8 @@ int main(void)
   bool modoPrueba=false;
   while (1){
     CDC_Logger_Flush();
+    IWDG_Refresh();                       // patea el watchdog (motor energizado -> el cuelgue provoca reset)
     //CAN_Bus_CheckErrors(&hfdcan1);
-
-    //Chequeo de angulo de emergencia (corte absoluto, sin intentar moverse)
-    if(ckear_angulo_max()){
-      printf("Angulo de emergencia excedido, apagando motor\n");
-      Apagar_Y_Parpadear_Para_Siempre();
-    }
-
-    //Chequeo de divergencia motor vs LWS (perdida de pasos sostenida): corte absoluto
-    if(motor_lws_diverge()){
-      printf("Divergencia motor/LWS sostenida, apagando motor\n");
-      Apagar_Y_Parpadear_Para_Siempre();
-    }
-
-    //Chequeo de angulo de recentrado (maximo + margen): intenta volver a 0 antes de apagar
-    if(angulo_supera_recentrado()){
-      printf("Angulo de recentrado excedido, volviendo a 0 grados\n");
-      Recentrar_Y_Apagar();
-    }
 
     uint32_t tiempoActual = HAL_GetTick();
     // Modo prueba desactivado — D3 fisicamente siempre activo
@@ -305,10 +341,45 @@ int main(void)
           //Si no se pudo arrancar, apagar y parpadear
           Apagar_Y_Parpadear_Para_Siempre();
         }
+        // Homing recien completado: dar a la uDV una ventana completa antes de
+        // exigir comandos, para no cortar por el silencio durante el arranque.
+        CAN_MarcarComandoFresco();
       }else{
+        // --- Supervision de seguridad (solo con motor homado y en marcha) ---
+        // Perdida del LWS (caido, sin calibrar o frame no vigente): corte absoluto
+        if(!LWS_Sano()){
+          printf("LWS no disponible en marcha, apagando motor\n");
+          Apagar_Y_Parpadear_Para_Siempre();
+        }
+        // Perdida del enlace de control (uDV muerta / silencio): corte absoluto
+        if(CAN_ComandoExpirado()){
+          printf("Comando uDV expirado, apagando motor\n");
+          Apagar_Y_Parpadear_Para_Siempre();
+        }
+        // Angulo de emergencia (corte absoluto)
+        if(ckear_angulo_max()){
+          printf("Angulo de emergencia excedido, apagando motor\n");
+          Apagar_Y_Parpadear_Para_Siempre();
+        }
+        // Divergencia motor vs LWS (perdida de pasos sostenida): corte absoluto
+        if(motor_lws_diverge()){
+          printf("Divergencia motor/LWS sostenida, apagando motor\n");
+          Apagar_Y_Parpadear_Para_Siempre();
+        }
+        // Angulo de recentrado (maximo + margen): intenta volver a 0 antes de apagar
+        if(angulo_supera_recentrado()){
+          printf("Angulo de recentrado excedido, volviendo a 0 grados\n");
+          Recentrar_Y_Apagar();
+        }
+        // Seguir el angulo deseado
         Ir_a_Grados(G_SistemaCAN.angulo_deseado);
       }
-    }else HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    }else{
+      // Motor desactivado: parar la ISR y exigir re-homing en el proximo arranque
+      // (evita reanudar el seguimiento con una posicion desincronizada del volante).
+      if(arrancado){ Stepper_Stop(); arrancado=false; }
+      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+    }
 
 
 
@@ -499,8 +570,8 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Init.ProtocolException = DISABLE;
   hfdcan1.Init.NominalPrescaler = 6;
   hfdcan1.Init.NominalSyncJumpWidth = 1;
-  hfdcan1.Init.NominalTimeSeg1 = 2;
-  hfdcan1.Init.NominalTimeSeg2 = 5;
+  hfdcan1.Init.NominalTimeSeg1 = 6;
+  hfdcan1.Init.NominalTimeSeg2 = 1;
   hfdcan1.Init.DataPrescaler = 1;
   hfdcan1.Init.DataSyncJumpWidth = 1;
   hfdcan1.Init.DataTimeSeg1 = 1;
@@ -552,13 +623,13 @@ static void MX_FDCAN2_Init(void)
   hfdcan2.Init.ProtocolException = DISABLE;
   hfdcan2.Init.NominalPrescaler = 6;
   hfdcan2.Init.NominalSyncJumpWidth = 1;
-  hfdcan2.Init.NominalTimeSeg1 = 2;
-  hfdcan2.Init.NominalTimeSeg2 = 5;
+  hfdcan2.Init.NominalTimeSeg1 = 6;
+  hfdcan2.Init.NominalTimeSeg2 = 1;
   hfdcan2.Init.DataPrescaler = 1;
   hfdcan2.Init.DataSyncJumpWidth = 1;
   hfdcan2.Init.DataTimeSeg1 = 1;
   hfdcan2.Init.DataTimeSeg2 = 1;
-  hfdcan2.Init.MessageRAMOffset = 0;
+  hfdcan2.Init.MessageRAMOffset = 387;
   hfdcan2.Init.StdFiltersNbr = 1;
   hfdcan2.Init.ExtFiltersNbr = 1;
   hfdcan2.Init.RxFifo0ElmtsNbr = 16;
@@ -605,13 +676,13 @@ static void MX_FDCAN3_Init(void)
   hfdcan3.Init.ProtocolException = DISABLE;
   hfdcan3.Init.NominalPrescaler = 6;
   hfdcan3.Init.NominalSyncJumpWidth = 1;
-  hfdcan3.Init.NominalTimeSeg1 = 2;
-  hfdcan3.Init.NominalTimeSeg2 = 5;
+  hfdcan3.Init.NominalTimeSeg1 = 6;
+  hfdcan3.Init.NominalTimeSeg2 = 1;
   hfdcan3.Init.DataPrescaler = 1;
   hfdcan3.Init.DataSyncJumpWidth = 1;
   hfdcan3.Init.DataTimeSeg1 = 1;
   hfdcan3.Init.DataTimeSeg2 = 1;
-  hfdcan3.Init.MessageRAMOffset = 0;
+  hfdcan3.Init.MessageRAMOffset = 646;
   hfdcan3.Init.StdFiltersNbr = 1;
   hfdcan3.Init.ExtFiltersNbr = 1;
   hfdcan3.Init.RxFifo0ElmtsNbr = 16;
@@ -906,7 +977,7 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin : D3_Pin */
   GPIO_InitStruct.Pin = D3_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;   // activo en alto: un pin flotante lee bajo y NO recalibra el LWS
   HAL_GPIO_Init(D3_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */

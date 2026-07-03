@@ -5,6 +5,8 @@
 #define LWS_CAN_ID_CONFIG  0x7C0
 
 static LWS_Data_t lws_data = {0};
+static volatile uint32_t lws_last_rx_ms = 0;   // sello de tiempo del ultimo 0x2B0
+static volatile uint8_t  lws_visto = 0;        // 1 tras recibir el primer frame
 
 static HAL_StatusTypeDef LWS_SendCCW(FDCAN_HandleTypeDef *hfdcan,
                                       uint8_t ccw_value)
@@ -28,9 +30,12 @@ static HAL_StatusTypeDef LWS_SendCCW(FDCAN_HandleTypeDef *hfdcan,
     return HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, TxData);
 }
 
-uint8_t LWS_ProcessFrame(uint32_t can_id, uint8_t *data)
+uint8_t LWS_ProcessFrame(uint32_t can_id, uint8_t *data, uint8_t len)
 {
     if (can_id != LWS_CAN_ID_STATUS) return 0;
+    // Se leen los bytes 0..3: rechazar frames mas cortos para no reconstruir
+    // el angulo/estado a partir de bytes residuales de un frame anterior.
+    if (len < 4) return 0;
 
     // Status (byte 3)
     uint8_t status   = data[3];
@@ -48,7 +53,21 @@ uint8_t LWS_ProcessFrame(uint32_t can_id, uint8_t *data)
     lws_data.speed_valid = (data[2] != 0xFF);
     lws_data.speed       = lws_data.speed_valid ? (int8_t)data[2] * 4.0f : 0.0f;
 
+    lws_last_rx_ms = HAL_GetTick();
+    lws_visto      = 1;
     return 1;
+}
+
+bool LWS_Fresca(void)
+{
+    // Sin ningun frame recibido todavia => no vigente (fail-safe).
+    if (!lws_visto) return false;
+    return (HAL_GetTick() - lws_last_rx_ms) < LWS_TIMEOUT_MS;
+}
+
+bool LWS_Sano(void)
+{
+    return lws_data.angle_valid && lws_data.calibrated && LWS_Fresca();
 }
 
 HAL_StatusTypeDef LWS_Calibrate(FDCAN_HandleTypeDef *hfdcan)

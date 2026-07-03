@@ -2,6 +2,7 @@
 #define COMUNICACION_DIRECCION_H
 
 #include "main.h"
+#include <stdbool.h>
 
 #define CAN_ID_MOTOR_CTRL              0x10
 #define CAN_ID_ANGULO_CMD              0x20
@@ -10,6 +11,13 @@
 #define ESTADO_MOTOR_OFF               0   // Motor no arrancado (motor_start=0)
 #define ESTADO_MOTOR_ON                1   // Operando con normalidad
 #define ESTADO_MOTOR_EMERGENCIA        (-1) // Corte absoluto: fallo grave, requiere reset fisico
+
+// Tiempo maximo sin recibir un comando (0x10 o 0x20) de la uDV antes de
+// considerar el enlace de control caido. Con el motor en marcha, expirar
+// este plazo dispara el corte absoluto (una uDV muerta NO debe dejar la
+// direccion fija en el ultimo angulo). Ajustar en banco a la cadencia real
+// de transmision de la uDV.
+#define CMD_TIMEOUT_MS                 200u
 
 typedef struct {
     uint8_t  motor_start;
@@ -24,7 +32,18 @@ HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle
 void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor, int8_t estado_motor);
 
 /* --- Funciones para el RECEPTOR --- */
-void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data);
+// len = numero de bytes de datos del frame; se ignora un comando mas corto
+// que los campos que lee (0x10 -> 1 byte, 0x20 -> 4 bytes).
+void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len);
+
+// true si con el motor en marcha NO se recibe un comando de la uDV desde hace
+// mas de CMD_TIMEOUT_MS. Devuelve false si aun no se ha recibido ninguno
+// (ese caso lo cubre el arranque, no un timeout de perdida de enlace).
+bool CAN_ComandoExpirado(void);
+
+// Reinicia el reloj de vigencia del comando (usar tras completar el homing,
+// para dar a la uDV una ventana completa antes de exigir el primer comando).
+void CAN_MarcarComandoFresco(void);
 
 #endif
 

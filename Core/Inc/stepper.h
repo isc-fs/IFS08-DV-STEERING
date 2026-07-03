@@ -45,6 +45,13 @@ void Stepper_Init(void);
 void Ir_a_Posicion(int32_t posicion_objetivo);
 
 /**
+ * Parada inmediata: detiene TIM3 y la generacion de pulsos STEP,
+ * limpia el estado de movimiento y fija el objetivo a la posicion
+ * actual. Usar en el corte de emergencia y al apagar el motor.
+ */
+void Stepper_Stop(void);
+
+/**
  * Bloquea hasta que el motor llega al destino.
  * Usar solo con escalones, NO en bucles de control continuo.
  */
