@@ -15,9 +15,11 @@
 // Tiempo maximo sin recibir un comando (0x10 o 0x20) de la uDV antes de
 // considerar el enlace de control caido. Con el motor en marcha, expirar
 // este plazo dispara el corte absoluto (una uDV muerta NO debe dejar la
-// direccion fija en el ultimo angulo). Ajustar en banco a la cadencia real
-// de transmision de la uDV.
-#define CMD_TIMEOUT_MS                 200u
+// direccion fija en el ultimo angulo).
+// La uDV (IFS08-DV-uDV, can_task.cpp) emite el angulo 0x20 cada
+// STEER_PING_INTERVAL_MS = 200 ms; se fija el timeout a 3x esa cadencia para
+// tolerar jitter y hasta 2 frames perdidos sin cortar en falso.
+#define CMD_TIMEOUT_MS                 600u
 
 typedef struct {
     uint8_t  motor_start;
