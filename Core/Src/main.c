@@ -120,12 +120,20 @@ static void Espera_ms(uint32_t ms){
  * arrancar tras el reset D6 queda en bajo y motor_start=0.
  * TODO: migrar a IWDG1 nativo de CubeMX (.ioc) en un cambio posterior. */
 static void IWDG_Start(void){
-  IWDG1->KR  = 0x00005555u;   // habilitar acceso a PR/RLR
+  // Orden canonico ST (RM0468/HAL_IWDG_Init): arrancar PRIMERO para habilitar la
+  // LSI y el contador; solo entonces la LSI puede limpiar los flags PVU/RVU de SR.
+  // (Antes se sondeaba SR con la LSI aun apagada -> spin infinito y boot colgado.)
+  IWDG1->KR  = 0x0000CCCCu;   // arrancar el contador (habilita la LSI automaticamente)
+  IWDG1->KR  = 0x00005555u;   // habilitar acceso de escritura a PR/RLR
   IWDG1->PR  = 3u;            // prescaler /32 -> 1 kHz
   IWDG1->RLR = 2000u;         // ~2 s
-  while (IWDG1->SR != 0u) {}  // esperar a que se apliquen PR/RLR
+  // Esperar (acotado) a que PR/RLR se apliquen; el timeout evita colgar el boot
+  // si la LSI no arrancase por un fallo de silicio.
+  uint32_t t0 = HAL_GetTick();
+  while (IWDG1->SR != 0u) {
+    if ((HAL_GetTick() - t0) > 10u) break;
+  }
   IWDG1->KR  = 0x0000AAAAu;   // recargar
-  IWDG1->KR  = 0x0000CCCCu;   // arrancar (habilita LSI)
 }
 static inline void IWDG_Refresh(void){ IWDG1->KR = 0x0000AAAAu; }
 
