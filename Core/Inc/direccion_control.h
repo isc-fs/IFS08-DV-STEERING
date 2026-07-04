@@ -19,6 +19,13 @@
 extern float offset;    // Offset de calibracion: "0 grados" logico = posicion fisica centrada
 extern bool  arrancado; // true tras completar Arranque(); gatea el chequeo de divergencia
 
+// Activa (por defecto) los gates de LWS_Sano() en la maquina de estados de
+// main.c (arranque/settle/homing/operativo). Ponerla a false SOLO para banco
+// sin el sensor conectado -- deshabilita esa parte de la supervision de
+// seguridad (el motor puede homar y operar sin datos validos del LWS).
+// RESTAURAR A true antes de operar con el LWS real.
+extern bool LWS_Seguridad_Activa;
+
 void  Ir_a_Grados(float grados);
 bool  ckear_angulo_max(void);
 bool  angulo_supera_recentrado(void);

@@ -12,6 +12,13 @@
 #define ESTADO_MOTOR_ON                1   // Operando con normalidad
 #define ESTADO_MOTOR_EMERGENCIA        (-1) // Corte absoluto: fallo grave, requiere reset fisico
 
+// Valor del byte 0 en 0x10 que efectivamente arranca el motor. Cualquier otro
+// valor (0, 2, o cualquier byte inesperado) se trata como orden de apagado
+// limpio -- ver el gate de motor_start en main.c. Es una parada NO de
+// emergencia: no llama a Apagar_Y_Parpadear_Para_Siempre(), no requiere reset
+// fisico, y el motor puede volver a arrancarse mandando 0x10=1 de nuevo.
+#define MOTOR_CMD_ON                   1
+
 // Tiempo maximo sin recibir un comando (0x10 o 0x20) de la uDV antes de
 // considerar el enlace de control caido. Con el motor en marcha, expirar
 // este plazo dispara el corte absoluto (una uDV muerta NO debe dejar la

@@ -270,7 +270,9 @@ int main(void)
 
     uint32_t now = HAL_GetTick();
 
-    if(!G_SistemaCAN.motor_start){
+    if(G_SistemaCAN.motor_start != MOTOR_CMD_ON){
+      // motor_start != 1 (0, 2, o cualquier otro byte): parada limpia y NO de
+      // emergencia -- no requiere reset fisico, re-homing al reactivar con 0x10=1.
       // Motor desactivado: parada limpia desde cualquier estado y re-homing al reactivar.
       if(estado != DIR_INACTIVO){
         Stepper_Stop();
@@ -282,7 +284,8 @@ int main(void)
       switch(estado){
         case DIR_INACTIVO:
           // Iniciar arranque solo con LWS sano; sin el, no se puede homar.
-          if(LWS_Sano()){
+          // (LWS_Seguridad_Activa=false salta este requisito -- solo para banco sin sensor.)
+          if(!LWS_Seguridad_Activa || LWS_Sano()){
             LWS_Data_t lws = LWS_GetData();
             // Volante fuera del limite blando: el motor no puede centrarlo -> fallo.
             if(lws.angle > ANGULO_LIMITE_MOTOR || lws.angle < -ANGULO_LIMITE_MOTOR){
@@ -302,7 +305,7 @@ int main(void)
 
         case DIR_SETTLE:
           // Espera de asentamiento del driver antes de mover (no bloqueante).
-          if(!LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
+          if(LWS_Seguridad_Activa && !LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
           if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
           if(now - t_estado >= HOMING_SETTLE_MS){
             Ir_a_Grados(homing_grados);   // mover a cancelar el angulo del volante
@@ -313,7 +316,7 @@ int main(void)
 
         case DIR_HOMING:
           // Esperar (no bloqueante) a que el motor alcance el centro.
-          if(!LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
+          if(LWS_Seguridad_Activa && !LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
           if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
           if(now - t_estado > HOMING_TIMEOUT_MS){
             printf("Homing sin exito, apagando motor\n");
@@ -330,7 +333,7 @@ int main(void)
 
         case DIR_OPERATIVO:
           // Supervision de seguridad en cada iteracion (motor homado y en marcha).
-          if(!LWS_Sano()){                 // LWS caido/sin calibrar/no vigente
+          if(LWS_Seguridad_Activa && !LWS_Sano()){          // LWS caido/sin calibrar/no vigente
             printf("LWS no disponible en marcha, apagando motor\n");
             Apagar_Y_Parpadear_Para_Siempre();
           }
