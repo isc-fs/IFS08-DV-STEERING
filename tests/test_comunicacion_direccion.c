@@ -103,20 +103,37 @@ static void test_process_incoming_frame_unknown_id_noop(void) {
     TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 42.0f, 0.001f);
 }
 
-static void test_short_frame_rejected(void) {
-    // Un frame 0x20 mas corto que 4 bytes no debe reconstruir un angulo
-    // a partir de bytes residuales.
+static void test_zero_dlc_rejected(void) {
+    // DLC=0 no es un comando valido para ninguno de los dos IDs.
     reset();
     G_SistemaCAN.angulo_deseado = 7.0f;
-    uint8_t data[8] = {0xFF, 0xFF, 0xFF, 0x7F};   // seria un angulo enorme si se leyera
-    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, data, 2);   // DLC=2 -> ignorar
+    uint8_t data[8] = {0xFF, 0xFF, 0xFF, 0x7F};
+    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, data, 0);
     TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 7.0f, 0.001f);
 
-    // Un 0x10 con DLC 0 tampoco debe cambiar motor_start
     G_SistemaCAN.motor_start = 0;
     uint8_t m[1] = {1};
     CAN_Process_IncomingFrame(CAN_ID_MOTOR_CTRL, m, 0);
     TEST_CHECK(G_SistemaCAN.motor_start == 0);
+}
+
+static void test_angulo_short_frame_zero_pads(void) {
+    // 0x20 acepta DLC 1-3: los bytes que faltan hasta el int32 se tratan
+    // como 0, no se leen del buffer (que podria arrastrar un frame previo).
+    reset();
+    uint8_t d1[8] = {10, 0xAA, 0xBB, 0xCC};   // solo byte 0 es del frame actual
+    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d1, 1);
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 0.10f, 0.001f);   // raw=10
+
+    reset();
+    uint8_t d2[8] = {0xFF, 0xFF, 0xAA, 0xBB};   // bytes 2-3 no forman parte del frame (DLC=2)
+    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d2, 2);
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 655.35f, 0.01f); // raw=0x0000FFFF=65535
+
+    reset();
+    uint8_t d3[8] = {0x00, 0x00, 0x01, 0xCC};
+    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d3, 3);
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 655.36f, 0.01f); // raw=0x00010000=65536
 }
 
 static void test_dynamics_packing_saturates(void) {
@@ -160,7 +177,8 @@ TEST_MAIN_BEGIN()
     TEST_RUN(test_process_incoming_frame_motor_start);
     TEST_RUN(test_process_incoming_frame_angulo);
     TEST_RUN(test_process_incoming_frame_unknown_id_noop);
-    TEST_RUN(test_short_frame_rejected);
+    TEST_RUN(test_zero_dlc_rejected);
+    TEST_RUN(test_angulo_short_frame_zero_pads);
     TEST_RUN(test_dynamics_packing_saturates);
     TEST_RUN(test_command_staleness);
     TEST_RUN(test_desired_angle_roundtrip);

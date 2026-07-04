@@ -5,7 +5,7 @@
 
 float offset = 0.0f;
 bool  arrancado = false;
-bool  LWS_Seguridad_Activa = true;
+bool  LWS_Seguridad_Activa = false;
 
 void Ir_a_Grados(float grados) {
   //Satura el angulo pedido al maximo permitido, sin bloquear el sentido contrario

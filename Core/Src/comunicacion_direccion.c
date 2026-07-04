@@ -79,13 +79,17 @@ void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len) 
             break;
 
         case CAN_ID_ANGULO_CMD: {
-            if (len < 4) return;               // se leen 4 bytes: rechazar frame corto
+            if (len < 1) return;               // acepta 1-8 bytes; faltantes se tratan como 0
+            // Bytes ausentes (len<4) se rellenan a 0 en vez de leerse de data[],
+            // que es un buffer compartido con el frame anterior -- leerlos
+            // directamente colaria bytes obsoletos de un comando previo.
+            uint32_t b0 = data[0];
+            uint32_t b1 = (len > 1) ? data[1] : 0;
+            uint32_t b2 = (len > 2) ? data[2] : 0;
+            uint32_t b3 = (len > 3) ? data[3] : 0;
             // Recomponemos el int32_t (cast a uint32_t antes de desplazar para
             // evitar UB por desbordamiento de shift sobre int con signo).
-            int32_t raw = (int32_t)((uint32_t)data[0]
-                                  | ((uint32_t)data[1] << 8)
-                                  | ((uint32_t)data[2] << 16)
-                                  | ((uint32_t)data[3] << 24));
+            int32_t raw = (int32_t)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
             // Devolvemos los decimales
             G_SistemaCAN.angulo_deseado = (float)raw / 100.0f;
             cmd_last_rx_ms = HAL_GetTick();

@@ -41,8 +41,9 @@ HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle
 void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor, int8_t estado_motor);
 
 /* --- Funciones para el RECEPTOR --- */
-// len = numero de bytes de datos del frame; se ignora un comando mas corto
-// que los campos que lee (0x10 -> 1 byte, 0x20 -> 4 bytes).
+// len = numero de bytes de datos del frame; minimo 1 byte para 0x10 y 0x20
+// (un frame con DLC=0 se descarta). En 0x20, los bytes que falten hasta el
+// int32 completo (len<4) se tratan como 0, no como error.
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len);
 
 // true si con el motor en marcha NO se recibe un comando de la uDV desde hace
