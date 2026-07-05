@@ -3,6 +3,18 @@
 
 CAN_Sistema_t G_SistemaCAN = {0, 0.0f};
 
+static volatile uint32_t cmd_last_rx_ms = 0;   // sello de tiempo del ultimo 0x10/0x20
+static volatile uint8_t  cmd_visto      = 0;   // 1 tras recibir el primer comando
+
+// Satura el angulo (en 0.5 deg/bit) al rango de int8 antes del cast, para que
+// un angulo grande no se envuelva y cambie de signo en la telemetria 0x500.
+static uint8_t Empaqueta_Angulo_HalfDeg(float grados) {
+    float escalado = grados * 2.0f;
+    if (escalado >  127.0f) escalado =  127.0f;
+    else if (escalado < -128.0f) escalado = -128.0f;
+    return (uint8_t)(int8_t)escalado;
+}
+
 static void Prepare_TxHeader(FDCAN_TxHeaderTypeDef *pHeader, uint32_t id, uint32_t dlc) {
     pHeader->Identifier = id;
     pHeader->IdType = FDCAN_STANDARD_ID;
@@ -45,11 +57,11 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
     uint8_t data[8] = {0};
 
     // bit 16-23: Steering_angle_actual (LWS), signed, escala 0.5 deg/bit
-    data[2] = (uint8_t)(int8_t)(steer_actual * 2.0f);
+    data[2] = Empaqueta_Angulo_HalfDeg(steer_actual);
     // bit 24-31: Steering_angle_target, signed, escala 0.5 deg/bit
-    data[3] = (uint8_t)(int8_t)(steer_target * 2.0f);
+    data[3] = Empaqueta_Angulo_HalfDeg(steer_target);
     // bit 32-39: Steering_angle_motor (stepper), signed, escala 0.5 deg/bit
-    data[4] = (uint8_t)(int8_t)(steer_motor * 2.0f);
+    data[4] = Empaqueta_Angulo_HalfDeg(steer_motor);
     // bit 40-47: Estado motor, signed: ESTADO_MOTOR_OFF/ON/EMERGENCIA
     data[5] = (uint8_t)estado_motor;
 
@@ -57,18 +69,42 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
     HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
-void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data) {
+void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len) {
     switch (identifier) {
         case CAN_ID_MOTOR_CTRL:
+            if (len < 1) return;               // frame corto: no es un comando valido
             G_SistemaCAN.motor_start = data[0];
+            cmd_last_rx_ms = HAL_GetTick();
+            cmd_visto      = 1;
             break;
 
         case CAN_ID_ANGULO_CMD: {
-            // Recomponemos el int32_t
-            int32_t raw = (int32_t)(data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24));
+            if (len < 1) return;               // acepta 1-8 bytes; faltantes se tratan como 0
+            // Bytes ausentes (len<4) se rellenan a 0 en vez de leerse de data[],
+            // que es un buffer compartido con el frame anterior -- leerlos
+            // directamente colaria bytes obsoletos de un comando previo.
+            uint32_t b0 = data[0];
+            uint32_t b1 = (len > 1) ? data[1] : 0;
+            uint32_t b2 = (len > 2) ? data[2] : 0;
+            uint32_t b3 = (len > 3) ? data[3] : 0;
+            // Recomponemos el int32_t (cast a uint32_t antes de desplazar para
+            // evitar UB por desbordamiento de shift sobre int con signo).
+            int32_t raw = (int32_t)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
             // Devolvemos los decimales
             G_SistemaCAN.angulo_deseado = (float)raw / 100.0f;
+            cmd_last_rx_ms = HAL_GetTick();
+            cmd_visto      = 1;
             break;
         }
     }
+}
+
+bool CAN_ComandoExpirado(void) {
+    if (!cmd_visto) return false;
+    return (HAL_GetTick() - cmd_last_rx_ms) > CMD_TIMEOUT_MS;
+}
+
+void CAN_MarcarComandoFresco(void) {
+    cmd_last_rx_ms = HAL_GetTick();
+    cmd_visto      = 1;
 }

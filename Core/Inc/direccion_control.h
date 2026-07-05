@@ -10,12 +10,21 @@
 #define ANGULO_LIMITE_RECENTRADO (ANGULO_LIMITE_MOTOR + 5)   //Si se supera, se intenta volver a 0 antes de apagar
 #define ANGULO_LIMITE_EMERGENCIA 70                          //Angulo en el que se apaga el motor por emergencia
 #define STEPS_POR_REVOLUCION 1600
-#define RECENTRADO_TIMEOUT_ITER 4000                         //~4s de margen para volver a 0, igual que Arranque()
+#define HOMING_SETTLE_MS 1000                                //Margen tras habilitar el driver antes de mover (asentamiento)
+#define HOMING_TIMEOUT_MS 4000                               //Tiempo maximo para alcanzar el centro en el homing
+#define RECENTRADO_TIMEOUT_MS 4000                           //Tiempo maximo para volver a 0 antes de apagar
 #define DIVERGENCIA_ANGULO_MAX 8.0f                          //Tolerancia motor vs LWS antes de sospechar perdida de pasos (ajustar en banco)
 #define DIVERGENCIA_TIEMPO_MS 1500                            //Margen antes de declarar fallo: cubre la rampa de aceleracion/frenado
 
 extern float offset;    // Offset de calibracion: "0 grados" logico = posicion fisica centrada
 extern bool  arrancado; // true tras completar Arranque(); gatea el chequeo de divergencia
+
+// Activa (por defecto) los gates de LWS_Sano() en la maquina de estados de
+// main.c (arranque/settle/homing/operativo). Ponerla a false SOLO para banco
+// sin el sensor conectado -- deshabilita esa parte de la supervision de
+// seguridad (el motor puede homar y operar sin datos validos del LWS).
+// RESTAURAR A true antes de operar con el LWS real.
+extern bool LWS_Seguridad_Activa;
 
 void  Ir_a_Grados(float grados);
 bool  ckear_angulo_max(void);

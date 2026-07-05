@@ -118,6 +118,39 @@ void Ir_a_Posicion(int32_t posicion_objetivo)
 }
 
 /* ============================================================
+ *  Stepper_Stop – parada inmediata del motor y de la ISR
+ *  Detiene TIM3 (deja de generar pulsos STEP), limpia el estado
+ *  de movimiento y ancla _targetPos a la posicion actual para que
+ *  la ISR no siga avanzando _currentPos. Usar en el corte de
+ *  emergencia y al desactivar el motor.
+ * ============================================================ */
+void Stepper_Stop(void)
+{
+    __disable_irq();
+    HAL_TIM_PWM_Stop(&htim3, TIM_CHANNEL_1);
+    HAL_TIM_Base_Stop_IT(&htim3);
+    _running   = 0;
+    _cn        = 0.0f;
+    _n         = 0;
+    _targetPos = _currentPos;
+    __enable_irq();
+}
+
+/* ============================================================
+ *  Stepper_ResetPos – pone a cero la referencia de posicion
+ *  Usar al iniciar un homing para que "0 pasos" sea la posicion
+ *  fisica actual (asi el homing funciona igual en el primer
+ *  arranque y en los re-arranques posteriores).
+ * ============================================================ */
+void Stepper_ResetPos(void)
+{
+    __disable_irq();
+    _currentPos = 0;
+    _targetPos  = 0;
+    __enable_irq();
+}
+
+/* ============================================================
  *  Esperar_Motor  (solo para uso con escalones)
  * ============================================================ */
 void Esperar_Motor(void)

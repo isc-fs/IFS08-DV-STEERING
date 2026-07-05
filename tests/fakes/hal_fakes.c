@@ -2,6 +2,7 @@
 #include <string.h>
 
 static uint32_t fake_tick = 0;
+static uint32_t fake_tick_step = 0;   // auto-avance por llamada (para esperas activas)
 
 #define GPIO_STATE_SLOTS 16
 typedef struct {
@@ -43,12 +44,13 @@ GPIO_PinState Fake_GPIO_ReadLast(GPIO_TypeDef *port, uint16_t pin) {
     return GPIO_PIN_RESET;
 }
 
-uint32_t HAL_GetTick(void) { return fake_tick; }
+uint32_t HAL_GetTick(void) { uint32_t t = fake_tick; fake_tick += fake_tick_step; return t; }
 
 void HAL_Delay(uint32_t ms) { fake_tick += ms; }
 
 void Fake_HAL_SetTick(uint32_t ms) { fake_tick = ms; }
 void Fake_HAL_AdvanceTick(uint32_t delta_ms) { fake_tick += delta_ms; }
+void Fake_HAL_SetAutoAdvance(uint32_t delta) { fake_tick_step = delta; }
 
 HAL_StatusTypeDef HAL_FDCAN_AddMessageToTxFifoQ(FDCAN_HandleTypeDef *hfdcan,
                                                  FDCAN_TxHeaderTypeDef *pTxHeader,
@@ -72,4 +74,5 @@ void Fake_HAL_Reset(void) {
     fake_can_tx_count = 0;
     memset(&fake_can_tx_last, 0, sizeof(fake_can_tx_last));
     fake_tick = 0;
+    fake_tick_step = 0;
 }

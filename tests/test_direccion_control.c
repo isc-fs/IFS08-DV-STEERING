@@ -24,7 +24,7 @@ static void set_lws(float angle_deg, uint8_t calibrated) {
     data[1] = (uint8_t)((raw >> 8) & 0xFF);
     data[2] = 0xFF; /* speed: don't care, marked invalid */
     data[3] = (uint8_t)(0x01 | ((calibrated & 0x01) << 1));
-    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
 }
 
 static void set_lws_invalid_angle(uint8_t calibrated) {
@@ -33,7 +33,7 @@ static void set_lws_invalid_angle(uint8_t calibrated) {
     data[1] = 0x7F;
     data[2] = 0xFF;
     data[3] = (uint8_t)(0x01 | ((calibrated & 0x01) << 1));
-    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data);
+    LWS_ProcessFrame(LWS_CAN_ID_STATUS, data, 4);
 }
 
 static void test_ir_a_grados_clamps_positive(void) {
