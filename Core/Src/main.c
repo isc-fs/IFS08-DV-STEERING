@@ -39,6 +39,8 @@
 #include <stdbool.h>
 #include "comunicacion_direccion.h"
 #include "direccion_control.h"
+#include "calibracion.h"
+#include "bench_stubs.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -136,6 +138,25 @@ static void IWDG_Start(void){
   IWDG1->KR  = 0x0000AAAAu;   // recargar
 }
 static inline void IWDG_Refresh(void){ IWDG1->KR = 0x0000AAAAu; }
+
+#if BENCH_STUB_EMERGENCIA
+/* Modo banco: en lugar del corte absoluto se avisa por CDC (limitado a 1 Hz
+ * para no inundar la cola) y el control continua. */
+static void Stub_Aviso_Emergencia(const char *motivo){
+  static uint32_t t_aviso = 0;
+  uint32_t now = HAL_GetTick();
+  if(now - t_aviso >= 1000u){
+    t_aviso = now;
+    printf("STUB: emergencia '%s' SUPRIMIDA (BENCH_STUB_EMERGENCIA=1)\n", motivo);
+  }
+  // ckear_angulo_max() corta D6 como efecto lateral antes de devolver true;
+  // con la emergencia stubbeada el driver debe seguir habilitado.
+  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+}
+#define FALLO_EMERGENCIA(motivo) Stub_Aviso_Emergencia(motivo)
+#else
+#define FALLO_EMERGENCIA(motivo) do { printf("%s, apagando motor\n", motivo); Apagar_Y_Parpadear_Para_Siempre(); } while(0)
+#endif
 
 // Corte absoluto: para el motor (driver + generacion de pulsos STEP), avisa a
 // uDV por CAN y parpadea D5 para siempre (requiere reset fisico). No retorna.
@@ -248,6 +269,10 @@ int main(void)
   Stepper_Init();
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
+  // Cargar la calibracion de fin de carrera (si existe) y derivar los
+  // limites de runtime; sin registro valido quedan los valores por defecto.
+  Cal_Init();
+
   // Arrancar el watchdog tras la calibracion (que bloquea >2 s) y antes del
   // bucle: a partir de aqui un cuelgue con el motor energizado fuerza un reset.
   IWDG_Start();
@@ -270,7 +295,29 @@ int main(void)
 
     uint32_t now = HAL_GetTick();
 
-    if(G_SistemaCAN.motor_start != MOTOR_CMD_ON){
+    // Consumir el comando de calibracion 0x30 (si lo hay). Solo se puede
+    // iniciar con el motor inactivo y sin motor_start: la calibracion y la
+    // operacion normal son mutuamente excluyentes.
+    uint8_t cal_cmd = G_SistemaCAN.cal_cmd;
+    if(cal_cmd != 0){
+      G_SistemaCAN.cal_cmd = 0;
+      if(cal_cmd == CAL_CMD_INICIAR){
+        if(!Cal_Activa() && estado == DIR_INACTIVO && G_SistemaCAN.motor_start != MOTOR_CMD_ON){
+          Cal_Iniciar(now);
+        }else{
+          printf("CAL: 0x30 rechazado (motor activo o calibracion en curso)\n");
+        }
+      }else if(cal_cmd == CAL_CMD_ABORTAR){
+        Cal_Abortar();
+      }
+    }
+
+    if(Cal_Activa()){
+      // Modo calibracion: gestiona el driver y el movimiento el mismo; la
+      // supervision normal no corre (el volante debe poder superar los
+      // limites al buscar los topes). Abortable por 0x30=2 y por timeout.
+      Cal_Tick(now);
+    }else if(G_SistemaCAN.motor_start != MOTOR_CMD_ON){
       // motor_start != 1 (0, 2, o cualquier otro byte): parada limpia y NO de
       // emergencia -- no requiere reset fisico, re-homing al reactivar con 0x10=1.
       // Motor desactivado: parada limpia desde cualquier estado y re-homing al reactivar.
@@ -288,9 +335,8 @@ int main(void)
           if(!LWS_Seguridad_Activa || LWS_Sano()){
             LWS_Data_t lws = LWS_GetData();
             // Volante fuera del limite blando: el motor no puede centrarlo -> fallo.
-            if(lws.angle > ANGULO_LIMITE_MOTOR || lws.angle < -ANGULO_LIMITE_MOTOR){
-              printf("Arranque abortado: volante fuera del limite (%d)\n", (int)lws.angle);
-              Apagar_Y_Parpadear_Para_Siempre();
+            if(lws.angle > angulo_limite_motor || lws.angle < -angulo_limite_motor){
+              FALLO_EMERGENCIA("Arranque abortado: volante fuera del limite");
             }
             HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);   // habilitar driver
             Stepper_ResetPos();                                // referencia de homing limpia
@@ -305,8 +351,8 @@ int main(void)
 
         case DIR_SETTLE:
           // Espera de asentamiento del driver antes de mover (no bloqueante).
-          if(LWS_Seguridad_Activa && !LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
-          if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
+          if(LWS_Seguridad_Activa && !LWS_Sano()) FALLO_EMERGENCIA("LWS no sano en settle");
+          if(ckear_angulo_max()) FALLO_EMERGENCIA("Angulo de emergencia excedido en settle");
           if(now - t_estado >= HOMING_SETTLE_MS){
             Ir_a_Grados(homing_grados);   // mover a cancelar el angulo del volante
             t_estado = now;
@@ -316,11 +362,10 @@ int main(void)
 
         case DIR_HOMING:
           // Esperar (no bloqueante) a que el motor alcance el centro.
-          if(LWS_Seguridad_Activa && !LWS_Sano()) Apagar_Y_Parpadear_Para_Siempre();
-          if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
+          if(LWS_Seguridad_Activa && !LWS_Sano()) FALLO_EMERGENCIA("LWS no sano en homing");
+          if(ckear_angulo_max()) FALLO_EMERGENCIA("Angulo de emergencia excedido en homing");
           if(now - t_estado > HOMING_TIMEOUT_MS){
-            printf("Homing sin exito, apagando motor\n");
-            Apagar_Y_Parpadear_Para_Siempre();
+            FALLO_EMERGENCIA("Homing sin exito");
           }
           if(!Stepper_Moviendose()){
             offset = homing_grados;        // fijar el centro logico
@@ -334,21 +379,23 @@ int main(void)
         case DIR_OPERATIVO:
           // Supervision de seguridad en cada iteracion (motor homado y en marcha).
           if(LWS_Seguridad_Activa && !LWS_Sano()){          // LWS caido/sin calibrar/no vigente
-            printf("LWS no disponible en marcha, apagando motor\n");
-            Apagar_Y_Parpadear_Para_Siempre();
+            FALLO_EMERGENCIA("LWS no disponible en marcha");
           }
           if(CAN_ComandoExpirado()){       // uDV muerta / silencio
-            printf("Comando uDV expirado, apagando motor\n");
-            Apagar_Y_Parpadear_Para_Siempre();
+            FALLO_EMERGENCIA("Comando uDV expirado");
           }
           if(ckear_angulo_max()){          // angulo de emergencia
-            printf("Angulo de emergencia excedido, apagando motor\n");
-            Apagar_Y_Parpadear_Para_Siempre();
+            FALLO_EMERGENCIA("Angulo de emergencia excedido");
           }
           if(motor_lws_diverge()){         // perdida de pasos sostenida
-            printf("Divergencia motor/LWS sostenida, apagando motor\n");
-            Apagar_Y_Parpadear_Para_Siempre();
+            FALLO_EMERGENCIA("Divergencia motor/LWS sostenida");
           }
+#if BENCH_STUB_EMERGENCIA
+          // Recentrado stubbeado: acaba en corte absoluto, asi que en banco se
+          // avisa y se sigue trackeando el angulo deseado sin cambiar de estado.
+          if(angulo_supera_recentrado()) Stub_Aviso_Emergencia("Angulo de recentrado excedido");
+          Ir_a_Grados(G_SistemaCAN.angulo_deseado);
+#else
           if(angulo_supera_recentrado()){  // pasar a recentrado antes de apagar
             printf("Angulo de recentrado excedido, volviendo a 0 grados\n");
             Ir_a_Grados(0);
@@ -357,14 +404,16 @@ int main(void)
           }else{
             Ir_a_Grados(G_SistemaCAN.angulo_deseado);   // seguir el angulo deseado
           }
+#endif
           break;
 
         case DIR_RECENTRANDO:
           // Intento no bloqueante de volver a 0; luego corte absoluto en cualquier caso.
-          if(ckear_angulo_max()) Apagar_Y_Parpadear_Para_Siempre();
+          // (Con BENCH_STUB_EMERGENCIA=1 este estado es inalcanzable: la
+          // transicion desde DIR_OPERATIVO esta suprimida.)
+          if(ckear_angulo_max()) FALLO_EMERGENCIA("Angulo de emergencia excedido en recentrado");
           if(!Stepper_Moviendose() || now - t_estado > RECENTRADO_TIMEOUT_MS){
-            printf("Recentrado terminado, apagando motor\n");
-            Apagar_Y_Parpadear_Para_Siempre();
+            FALLO_EMERGENCIA("Recentrado terminado");
           }
           break;
       }
@@ -372,12 +421,17 @@ int main(void)
 
     HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    // Enviar 0x500 a la uDV a 20 Hz
+    // Enviar 0x500 y 0x510 a la uDV a 20 Hz. El 0x510 se emite siempre (no
+    // solo durante la calibracion) para que el resultado/fallo quede visible
+    // aunque el modo ya haya terminado.
     if (now - tiempoDyn >= 50) {
         tiempoDyn = now;
         LWS_Data_t lws = LWS_GetData();
-        int8_t estado_motor = (estado != DIR_INACTIVO) ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
+        int8_t estado_motor = Cal_Activa() ? ESTADO_MOTOR_CALIBRANDO
+                            : (estado != DIR_INACTIVO) ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
         CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), estado_motor);
+        CAN_Send_CalStatus(&hfdcan1, (uint8_t)Cal_Fase(), (uint8_t)Cal_Error(),
+                           Cal_Centro(), Cal_SemirrangoUtil(), angulo_limite_motor);
     }
     /* USER CODE END WHILE */
 

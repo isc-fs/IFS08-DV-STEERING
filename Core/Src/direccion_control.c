@@ -7,10 +7,20 @@ float offset = 0.0f;
 bool  arrancado = false;
 bool  LWS_Seguridad_Activa = false;
 
+float angulo_limite_motor      = ANGULO_LIMITE_MOTOR;
+float angulo_limite_recentrado = ANGULO_LIMITE_RECENTRADO;
+float angulo_limite_emergencia = ANGULO_LIMITE_EMERGENCIA;
+
+void Limites_PorDefecto(void) {
+  angulo_limite_motor      = ANGULO_LIMITE_MOTOR;
+  angulo_limite_recentrado = ANGULO_LIMITE_RECENTRADO;
+  angulo_limite_emergencia = ANGULO_LIMITE_EMERGENCIA;
+}
+
 void Ir_a_Grados(float grados) {
   //Satura el angulo pedido al maximo permitido, sin bloquear el sentido contrario
-  if (grados > ANGULO_LIMITE_MOTOR) grados = ANGULO_LIMITE_MOTOR;
-  else if (grados < -ANGULO_LIMITE_MOTOR) grados = -ANGULO_LIMITE_MOTOR;
+  if (grados > angulo_limite_motor) grados = angulo_limite_motor;
+  else if (grados < -angulo_limite_motor) grados = -angulo_limite_motor;
   grados += offset;
   Ir_a_Posicion((int32_t)(grados * ((STEPS_POR_REVOLUCION * REDUCTORA) / 360.f)));
 }
@@ -18,7 +28,7 @@ void Ir_a_Grados(float grados) {
 bool ckear_angulo_max(void) {
   LWS_Data_t lws = LWS_GetData();
   if (lws.angle_valid == 1 && lws.calibrated == 1) {
-    if (lws.angle > ANGULO_LIMITE_EMERGENCIA || lws.angle < -ANGULO_LIMITE_EMERGENCIA) {
+    if (lws.angle > angulo_limite_emergencia || lws.angle < -angulo_limite_emergencia) {
       //Apagar motor por emergencia
       HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
       return true;
@@ -30,7 +40,7 @@ bool ckear_angulo_max(void) {
 bool angulo_supera_recentrado(void) {
   LWS_Data_t lws = LWS_GetData();
   if (lws.angle_valid == 1 && lws.calibrated == 1) {
-    if (lws.angle > ANGULO_LIMITE_RECENTRADO || lws.angle < -ANGULO_LIMITE_RECENTRADO) {
+    if (lws.angle > angulo_limite_recentrado || lws.angle < -angulo_limite_recentrado) {
       return true;
     }
   }
