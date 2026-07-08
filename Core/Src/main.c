@@ -615,7 +615,12 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
   hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
-  hfdcan1.Init.AutoRetransmission = ENABLE;
+  /* Single-shot TX (no auto-retransmission): 0x500/0x510 are periodic telemetry,
+   * so a lost frame is superseded by the next one (<=10 ms). With retransmission
+   * ON, a frame that gets no ACK (peer absent at boot / bus fault) is retried
+   * forever, jams the 32-slot TX FIFO full (observed: PSR error-passive, TXFQS
+   * TFQF=1), and every new frame is dropped. Matches FDCAN2/FDCAN3 and uDV's peer. */
+  hfdcan1.Init.AutoRetransmission = DISABLE;
   hfdcan1.Init.TransmitPause = DISABLE;
   hfdcan1.Init.ProtocolException = DISABLE;
   hfdcan1.Init.NominalPrescaler = 6;
