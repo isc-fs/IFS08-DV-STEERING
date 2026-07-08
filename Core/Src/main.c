@@ -284,7 +284,8 @@ int main(void)
   // Maquina de estados NO BLOQUEANTE: el bucle no usa HAL_Delay, asi que las
   // comprobaciones de seguridad corren en cada iteracion incluso durante el
   // homing y el recentrado. Los tiempos se miden con HAL_GetTick.
-  uint32_t tiempoDyn=0;
+  uint32_t tiempoDyn=0;         // cadencia de 0x500 DrivingDynamics1 (100 Hz)
+  uint32_t tiempoCal=0;         // cadencia de 0x510 CalStatus (20 Hz)
   uint32_t t_estado=0;          // sello de tiempo de entrada al estado actual (settle/homing/recentrado)
   float homing_grados=0.0f;     // angulo a cancelar, capturado al iniciar el homing
   EstadoDireccion_t estado = DIR_INACTIVO;
@@ -421,15 +422,23 @@ int main(void)
 
     HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    // Enviar 0x500 y 0x510 a la uDV a 20 Hz. El 0x510 se emite siempre (no
-    // solo durante la calibracion) para que el resultado/fallo quede visible
-    // aunque el modo ya haya terminado.
-    if (now - tiempoDyn >= 50) {
+    // Enviar 0x500 (DrivingDynamics1) a la uDV a 100 Hz (10 ms). El LWS emite
+    // 0x2B0 a 100 Hz y la uDV publica steering_angle a 100 Hz, asi que enviar a
+    // 100 Hz lleva medidas frescas y evita que la uDV repita (ZOH) 5x el valor.
+    if (now - tiempoDyn >= 10) {
         tiempoDyn = now;
         LWS_Data_t lws = LWS_GetData();
         int8_t estado_motor = Cal_Activa() ? ESTADO_MOTOR_CALIBRANDO
                             : (estado != DIR_INACTIVO) ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
         CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), estado_motor);
+    }
+
+    // 0x510 (CalStatus) sigue a 20 Hz (50 ms): es estado de calibracion, no
+    // telemetria de control, y no necesita 100 Hz. Se emite siempre (no solo
+    // durante la calibracion) para que el resultado/fallo quede visible aunque
+    // el modo ya haya terminado.
+    if (now - tiempoCal >= 50) {
+        tiempoCal = now;
         CAN_Send_CalStatus(&hfdcan1, (uint8_t)Cal_Fase(), (uint8_t)Cal_Error(),
                            Cal_Centro(), Cal_SemirrangoUtil(), angulo_limite_motor);
     }
