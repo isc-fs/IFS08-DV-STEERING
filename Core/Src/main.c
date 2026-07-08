@@ -306,10 +306,22 @@ int main(void)
         if(!Cal_Activa() && estado == DIR_INACTIVO && G_SistemaCAN.motor_start != MOTOR_CMD_ON){
           Cal_Iniciar(now);
         }else{
-          printf("CAL: 0x30 rechazado (motor activo o calibracion en curso)\n");
+          // Rechazo con motivo visible en 0x510 (fase=CAL_RECHAZADO + error), no
+          // solo por UART: en un banco CAN-only es la unica forma de distinguir
+          // "no llego el 0x30" de "recibido pero rechazado (motivo)". Prioridad
+          // motor > estado; el caso OCUPADO es no-op (la fase viva ya lo explica).
+          CalError_t motivo = Cal_Activa()                            ? CAL_ERR_RECHAZO_OCUPADO
+                            : (G_SistemaCAN.motor_start == MOTOR_CMD_ON) ? CAL_ERR_RECHAZO_MOTOR
+                            :                                            CAL_ERR_RECHAZO_ESTADO;
+          Cal_RegistrarRechazo(motivo);
         }
       }else if(cal_cmd == CAL_CMD_ABORTAR){
         Cal_Abortar();
+      }else{
+        // 0x30 con un byte0 inesperado (ni INICIAR ni ABORTAR): se recibio pero
+        // no es un comando valido. Se refleja igualmente en 0x510 para confirmar
+        // que el 0x30 llego a FDCAN1 RX.
+        Cal_RegistrarRechazo(CAL_ERR_RECHAZO_CMD);
       }
     }
 

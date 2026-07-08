@@ -135,6 +135,16 @@ void Cal_Abortar(void) {
   if (activa) cal_fallo(CAL_ERR_ABORTADO);
 }
 
+void Cal_RegistrarRechazo(CalError_t motivo) {
+  /* Con una calibracion en curso no se toca la fase: la fase viva (1-8) que ya
+   * se difunde en 0x510 explica por si sola por que se ignora un INICIAR
+   * duplicado, y pisarla con CAL_RECHAZADO corromperia la FSM de Cal_Tick. */
+  if (activa) return;
+  fase  = CAL_RECHAZADO;
+  error = motivo;
+  printf("CAL: 0x30 rechazado (motivo %d)\n", (int)motivo);
+}
+
 bool Cal_Activa(void) { return activa; }
 CalFase_t Cal_Fase(void) { return fase; }
 CalError_t Cal_Error(void) { return error; }

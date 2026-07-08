@@ -52,6 +52,10 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
 //   bytes 2-3: centro          int16 LE x0.1 deg
 //   bytes 4-5: semirrango util int16 LE x0.1 deg
 //   bytes 6-7: limite motor    int16 LE x0.1 deg
+// Handshake del 0x30: si un comando llega pero el gate lo rechaza, la fase
+// pasa a CAL_RECHAZADO (11) con el motivo en el byte error (CAL_ERR_RECHAZO_*).
+// Asi el pit distingue "no llego el 0x30" (fase INACTIVA=0) de "recibido pero
+// rechazado (motivo)". Ver calibracion.h.
 void CAN_Send_CalStatus(FDCAN_HandleTypeDef *hfdcan, uint8_t fase, uint8_t error, float centro, float semirrango, float limite);
 
 /* --- Funciones para el RECEPTOR --- */

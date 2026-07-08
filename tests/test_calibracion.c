@@ -267,6 +267,57 @@ static void test_timeout_global(void) {
     TEST_CHECK(!Cal_Activa());
 }
 
+/* --- Handshake del 0x30 rechazado (issue #21) --------------------------- */
+
+/* Un rechazo con la calibracion inactiva deja fase=CAL_RECHAZADO + motivo,
+ * distinguible de "no llego" (que dejaria la fase en un estado previo, nunca
+ * CAL_RECHAZADO). El ultimo motivo registrado es el que se ve. */
+static void test_rechazo_visible_en_0x510(void) {
+    TEST_CHECK(!Cal_Activa());   /* venimos de un terminal, no de una cal viva */
+
+    Cal_RegistrarRechazo(CAL_ERR_RECHAZO_MOTOR);
+    TEST_CHECK(!Cal_Activa());
+    TEST_CHECK(Cal_Fase() == CAL_RECHAZADO);
+    TEST_CHECK(Cal_Error() == CAL_ERR_RECHAZO_MOTOR);
+
+    Cal_RegistrarRechazo(CAL_ERR_RECHAZO_ESTADO);
+    TEST_CHECK(Cal_Fase() == CAL_RECHAZADO);
+    TEST_CHECK(Cal_Error() == CAL_ERR_RECHAZO_ESTADO);
+
+    Cal_RegistrarRechazo(CAL_ERR_RECHAZO_CMD);   /* 0x30 con byte0 invalido */
+    TEST_CHECK(Cal_Fase() == CAL_RECHAZADO);
+    TEST_CHECK(Cal_Error() == CAL_ERR_RECHAZO_CMD);
+}
+
+/* Un INICIAR duplicado (rechazo OCUPADO) NO debe pisar la fase de una
+ * calibracion en curso: la fase viva la explica y pisarla romperia la FSM. */
+static void test_rechazo_no_pisa_calibracion_en_curso(void) {
+    Cal_Iniciar(now_ms);
+    TEST_CHECK(Cal_Activa());
+    TEST_CHECK(Cal_Fase() == CAL_EXTREMO_A);
+
+    Cal_RegistrarRechazo(CAL_ERR_RECHAZO_OCUPADO);
+    TEST_CHECK(Cal_Activa());                    /* sigue viva */
+    TEST_CHECK(Cal_Fase() == CAL_EXTREMO_A);     /* fase intacta */
+    TEST_CHECK(Cal_Error() == CAL_ERR_NINGUNO);
+
+    Cal_Abortar();                               /* limpieza */
+    TEST_CHECK(!Cal_Activa());
+}
+
+/* Un INICIAR valido posterior borra el latch de rechazo (arranca limpio). */
+static void test_rechazo_se_limpia_al_iniciar(void) {
+    Cal_RegistrarRechazo(CAL_ERR_RECHAZO_ESTADO);
+    TEST_CHECK(Cal_Fase() == CAL_RECHAZADO);
+
+    Cal_Iniciar(now_ms);
+    TEST_CHECK(Cal_Activa());
+    TEST_CHECK(Cal_Fase() == CAL_EXTREMO_A);
+    TEST_CHECK(Cal_Error() == CAL_ERR_NINGUNO);
+
+    Cal_Abortar();                               /* limpieza */
+}
+
 TEST_MAIN_BEGIN()
     Fake_HAL_Reset();
     Fake_Stepper_Reset();
@@ -282,4 +333,7 @@ TEST_MAIN_BEGIN()
     TEST_RUN(test_fallo_de_flash_aborta);
     TEST_RUN(test_divergencia_en_barrido_falla);
     TEST_RUN(test_timeout_global);
+    TEST_RUN(test_rechazo_visible_en_0x510);
+    TEST_RUN(test_rechazo_no_pisa_calibracion_en_curso);
+    TEST_RUN(test_rechazo_se_limpia_al_iniciar);
 TEST_MAIN_END()

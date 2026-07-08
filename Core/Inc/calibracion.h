@@ -65,7 +65,10 @@ typedef enum {
   CAL_BARRIDO_NEG   = 7,   /* barrido a -limite */
   CAL_BARRIDO_CERO  = 8,   /* vuelta a 0 */
   CAL_OK            = 9,   /* terminal: exito (el modo ya no esta activo) */
-  CAL_FALLO         = 10   /* terminal: fallo, ver CalError_t */
+  CAL_FALLO         = 10,  /* terminal: una calibracion arranco y luego fallo, ver CalError_t */
+  CAL_RECHAZADO     = 11   /* un 0x30 llego pero NO se acepto (nunca arranco); ver CalError_t.
+                            * Distingue en 0x510 "no llego" (fase INACTIVA) de
+                            * "recibido pero rechazado (motivo)". */
 } CalFase_t;
 
 /* Codigos de error (byte 1 del frame 0x510) */
@@ -78,13 +81,26 @@ typedef enum {
   CAL_ERR_FLASH       = 5,   /* fallo al persistir en flash */
   CAL_ERR_DIVERGENCIA = 6,   /* divergencia motor/LWS durante el barrido */
   CAL_ERR_ABORTADO    = 7,   /* abortada por 0x30=2 */
-  CAL_ERR_EMERGENCIA  = 8    /* angulo de emergencia excedido durante el barrido */
+  CAL_ERR_EMERGENCIA  = 8,   /* angulo de emergencia excedido durante el barrido */
+  /* Motivos de rechazo de un 0x30 (acompanan a CAL_RECHAZADO): el comando se
+   * recibio por CAN pero el gate de main.c no lo acepto. Que la fase pase a
+   * CAL_RECHAZADO ya prueba que el 0x30 llego a FDCAN1 RX. */
+  CAL_ERR_RECHAZO_MOTOR  = 9,  /* motor_start == ON (operacion y calibracion son excluyentes) */
+  CAL_ERR_RECHAZO_ESTADO = 10, /* la FSM de direccion no estaba en DIR_INACTIVO */
+  CAL_ERR_RECHAZO_OCUPADO = 11,/* ya habia una calibracion en curso (INICIAR duplicado) */
+  CAL_ERR_RECHAZO_CMD    = 12  /* 0x30 con un byte0 que no es INICIAR(1) ni ABORTAR(2) */
 } CalError_t;
 
 /* --- API (llamar desde main.c) ----------------------------------------- */
 void Cal_Init(void);              /* en el arranque: carga flash y aplica limites si hay registro valido */
 void Cal_Iniciar(uint32_t now);   /* entrar en modo calibracion (main gatea: DIR_INACTIVO y motor_start off) */
 void Cal_Abortar(void);
+
+/* Anota en 0x510 que un 0x30 se recibio pero el gate de main.c lo rechazo:
+ * deja fase=CAL_RECHAZADO + error=motivo para que el pit lo vea (vs "no llego",
+ * que deja la fase en INACTIVA). No-op si hay una calibracion en curso: en ese
+ * caso la fase viva (1-8) ya explica el rechazo y no debe pisarse. */
+void Cal_RegistrarRechazo(CalError_t motivo);
 bool Cal_Activa(void);
 void Cal_Tick(uint32_t now);      /* una vez por iteracion del bucle mientras Cal_Activa() */
 
