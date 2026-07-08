@@ -35,7 +35,7 @@ cmake --build tests/build
 ctest --test-dir tests/build --output-on-failure
 ```
 
-Covered: `comunicacion_direccion.c` (CAN packing/parsing), `lws_sensor.c` (LWS frame parsing), `stepper.c` (the Austin acceleration algorithm, driven by manually invoking `HAL_TIM_PeriodElapsedCallback`), and `direccion_control.c` (angle-limit and motor/LWS-divergence safety checks). Not covered: `main.c`'s peripheral init boilerplate, USB CDC, and anything that needs real timing or the physical motor.
+Covered: `comunicacion_direccion.c` (CAN packing/parsing), `lws_sensor.c` (LWS frame parsing), `stepper.c` (the Austin acceleration algorithm, driven by manually invoking `HAL_TIM_PeriodElapsedCallback`), `direccion_control.c` (angle-limit and motor/LWS-divergence safety checks), and `calibracion.c` (the full end-stop calibration state machine against a RAM storage fake). Not covered: `main.c`'s peripheral init boilerplate, USB CDC, `cal_storage_flash.c`, and anything that needs real timing or the physical motor.
 
 Because several of these modules keep state in file-scope statics with no reset hook (`stepper.c`'s motion state, `direccion_control.c`'s divergence debounce timer), their test files run scenarios as one continuous narrative per process rather than independent isolated cases — see the comments at the top of `tests/test_stepper.c` and `tests/test_direccion_control.c` before adding new cases.
 
@@ -52,7 +52,10 @@ The firmware is single-threaded (bare-metal, no RTOS). The main loop runs contin
 | **comunicacion_direccion** | `Core/Src/comunicacion_direccion.c`, `Core/Inc/comunicacion_direccion.h` | CAN protocol for the steering system. Receives motor-start (`0x10`, 1 byte) and desired-angle (`0x20`, `int32 × 100` LE) commands into global `G_SistemaCAN`. Sends `CAN_Send_DrivingDynamics1` (`0x500`) at 20 Hz on FDCAN1 with LWS angle, target angle, and motor angle each packed as `int8 × 2` (0.5°/bit), plus a signed motor-status byte (`ESTADO_MOTOR_OFF`/`_ON`/`_EMERGENCIA`). |
 | **can_bus** | `Core/Src/can_bus.c`, `Core/Inc/can_bus.h` | FDCAN1 init helper — sets up pass-all filter, starts the peripheral, enables RX FIFO0 interrupt. |
 | **cdc_print** | `Core/Src/cdc_print.c`, `Core/Inc/cdc_print.h` | Routes `printf` over USB CDC (HS). Implements a circular queue (`CDC_QUEUE_SIZE` bytes) and a `_write` syscall override. Must call `CDC_Logger_Flush()` each loop iteration to drain the queue. |
-| **direccion_control** | `Core/Src/direccion_control.c`, `Core/Inc/direccion_control.h` | Angle-limit and safety logic, extracted out of `main.c` so it's unit-testable without the CubeMX peripheral-init boilerplate: `Ir_a_Grados` (saturates + applies calibration `offset` + commands the stepper), `ckear_angulo_max`/`angulo_supera_recentrado` (LWS-based limit checks), `Angulo_Motor_Centrado`, and `motor_lws_diverge` (debounced motor-vs-LWS divergence detector). `main.c` calls into this module; behavior is unchanged from when it lived inline. |
+| **direccion_control** | `Core/Src/direccion_control.c`, `Core/Inc/direccion_control.h` | Angle-limit and safety logic, extracted out of `main.c` so it's unit-testable without the CubeMX peripheral-init boilerplate: `Ir_a_Grados` (saturates + applies calibration `offset` + commands the stepper), `ckear_angulo_max`/`angulo_supera_recentrado` (LWS-based limit checks), `Angulo_Motor_Centrado`, and `motor_lws_diverge` (debounced motor-vs-LWS divergence detector). The three angle limits are **runtime variables** (`angulo_limite_*`), initialised to the `ANGULO_LIMITE_*` defaults and overwritten by the end-stop calibration. |
+| **calibracion** | `Core/Src/calibracion.c`, `Core/Inc/calibracion.h` | End-stop calibration mode (car lifted). Manual by design: motor de-energised while the operator holds the wheel at each lock (~2 s, captured via stable LWS reading), then plausibility validation, flash persistence, and a motorised low-speed verification sweep to ±limit that never touches the stops (divergence-supervised). Non-blocking state machine ticked from the main loop; entered via CAN `0x30`=1 (only from `DIR_INACTIVO`), abortable with `0x30`=2, progress broadcast on `0x510`. Derives `angulo_limite_*` from the measured usable half-range (`min(|pos|, |neg|)` minus `CAL_MARGEN_*`). |
+| **cal_storage** | `Core/Inc/cal_storage.h`, `Core/Src/cal_storage_flash.c` | Persistence of the 32-byte calibration record (magic + extremes + checksum = one H733 flash word) in flash sector 7 (`0x080E0000`, reserved in the linker script — FLASH region is 896K). Append-style writes avoid the sector erase (which stalls the single-bank CPU ~1-2 s against a ~2 s IWDG) except after ~4096 saves. Host tests replace it with a RAM fake. |
+| **bench_stubs** | `Core/Inc/bench_stubs.h` | Bench-only compile-time switches (same convention as IFS08-DV-uDV). `BENCH_STUB_EMERGENCIA=1` suppresses every absolute-cutoff trip with a 1 Hz CDC warning instead of halting; **must be 0 for track operation**. |
 
 ### Main control flow (`Core/Src/main.c`)
 
@@ -61,6 +64,7 @@ The firmware is single-threaded (bare-metal, no RTOS). The main loop runs contin
 3. **`Apagar_Y_Parpadear_Para_Siempre()`**: the single absolute-cutoff path — disables the motor driver (D6), then loops forever toggling D5 and broadcasting `0x500` with `ESTADO_MOTOR_EMERGENCIA` every 100 ms. Never returns; requires a physical reset. All fault paths (emergency angle, motor/LWS divergence, failed homing, exhausted recentering) funnel through this instead of duplicating the blink loop.
 4. **Main loop**:
    - Flush CDC log buffer.
+   - Consume any pending `0x30` calibration command (start only accepted from `DIR_INACTIVO` with `motor_start` off). While calibration mode is active, `Cal_Tick()` owns the driver/motion and the normal supervision below does not run (the wheel must be able to exceed the limits while hunting the stops); `0x500` reports `ESTADO_MOTOR_CALIBRANDO` and `0x510` broadcasts phase/error/results at 20 Hz.
    - Emergency check (`ckear_angulo_max`): if `|angle| > ANGULO_LIMITE_EMERGENCIA`, call `Apagar_Y_Parpadear_Para_Siempre()`.
    - Divergence check (`motor_lws_diverge`): compares the motor's believed angle (`Angulo_Motor_Centrado()`, stepper position minus `offset`) against the independent LWS reading. If they differ by more than `DIVERGENCIA_ANGULO_MAX` for longer than `DIVERGENCIA_TIEMPO_MS`, treats it as sustained step loss and calls `Apagar_Y_Parpadear_Para_Siempre()`.
    - Recentre check (`angulo_supera_recentrado`): if `|angle| > ANGULO_LIMITE_RECENTRADO`, calls `Recentrar_Y_Apagar()`, which tries to drive back to 0° before ultimately calling `Apagar_Y_Parpadear_Para_Siempre()`.
@@ -78,8 +82,10 @@ The firmware is single-threaded (bare-metal, no RTOS). The main loop runs contin
 | `STEPPER_ACCELERATION` | `stepper.h` | Step rate² ramp. Decrease if motor vibrates on ramps. |
 | `REDUCTORA` | `direccion_control.h` | Gearbox + sprocket ratio. Multiply by drive-chain reduction when gear ratio changes. |
 | `STEPS_POR_REVOLUCION` | `direccion_control.h` | Microstepping × 200 full steps/rev. Must match stepper driver DIP switches. |
-| `ANGULO_LIMITE_MOTOR` | `direccion_control.h` | Soft limit for commanded angle (60°). |
-| `ANGULO_LIMITE_EMERGENCIA` | `direccion_control.h` | Hard limit; motor is cut and firmware halts if exceeded (70°). |
+| `ANGULO_LIMITE_MOTOR` | `direccion_control.h` | Soft limit for commanded angle (60°). **Default only** — the runtime value `angulo_limite_motor` is overwritten by the end-stop calibration. |
+| `ANGULO_LIMITE_EMERGENCIA` | `direccion_control.h` | Hard limit; motor is cut and firmware halts if exceeded (70°). Default only, see above. |
+| `CAL_SEMIRRANGO_MIN/MAX`, `CAL_CENTRO_MAX` | `calibracion.h` | Plausibility band for a captured end-stop calibration; set to the real steering geometry once known. |
+| `CAL_MARGEN_MOTOR/RECENTRADO/EMERGENCIA` | `calibracion.h` | Margins subtracted from the measured usable half-range to derive the three runtime limits. |
 | `DIVERGENCIA_ANGULO_MAX` | `direccion_control.h` | Max tolerated gap (°) between motor-believed angle and LWS reading before suspecting step loss (8°); tune on the bench. |
 | `DIVERGENCIA_TIEMPO_MS` | `direccion_control.h` | How long the divergence must persist before it's treated as a fault (1500 ms) — covers the accel/decel ramp. |
 

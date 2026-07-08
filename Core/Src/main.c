@@ -39,6 +39,7 @@
 #include <stdbool.h>
 #include "comunicacion_direccion.h"
 #include "direccion_control.h"
+#include "calibracion.h"
 #include "bench_stubs.h"
 /* USER CODE END Includes */
 
@@ -268,6 +269,10 @@ int main(void)
   Stepper_Init();
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
+  // Cargar la calibracion de fin de carrera (si existe) y derivar los
+  // limites de runtime; sin registro valido quedan los valores por defecto.
+  Cal_Init();
+
   // Arrancar el watchdog tras la calibracion (que bloquea >2 s) y antes del
   // bucle: a partir de aqui un cuelgue con el motor energizado fuerza un reset.
   IWDG_Start();
@@ -290,7 +295,29 @@ int main(void)
 
     uint32_t now = HAL_GetTick();
 
-    if(G_SistemaCAN.motor_start != MOTOR_CMD_ON){
+    // Consumir el comando de calibracion 0x30 (si lo hay). Solo se puede
+    // iniciar con el motor inactivo y sin motor_start: la calibracion y la
+    // operacion normal son mutuamente excluyentes.
+    uint8_t cal_cmd = G_SistemaCAN.cal_cmd;
+    if(cal_cmd != 0){
+      G_SistemaCAN.cal_cmd = 0;
+      if(cal_cmd == CAL_CMD_INICIAR){
+        if(!Cal_Activa() && estado == DIR_INACTIVO && G_SistemaCAN.motor_start != MOTOR_CMD_ON){
+          Cal_Iniciar(now);
+        }else{
+          printf("CAL: 0x30 rechazado (motor activo o calibracion en curso)\n");
+        }
+      }else if(cal_cmd == CAL_CMD_ABORTAR){
+        Cal_Abortar();
+      }
+    }
+
+    if(Cal_Activa()){
+      // Modo calibracion: gestiona el driver y el movimiento el mismo; la
+      // supervision normal no corre (el volante debe poder superar los
+      // limites al buscar los topes). Abortable por 0x30=2 y por timeout.
+      Cal_Tick(now);
+    }else if(G_SistemaCAN.motor_start != MOTOR_CMD_ON){
       // motor_start != 1 (0, 2, o cualquier otro byte): parada limpia y NO de
       // emergencia -- no requiere reset fisico, re-homing al reactivar con 0x10=1.
       // Motor desactivado: parada limpia desde cualquier estado y re-homing al reactivar.
@@ -308,7 +335,7 @@ int main(void)
           if(!LWS_Seguridad_Activa || LWS_Sano()){
             LWS_Data_t lws = LWS_GetData();
             // Volante fuera del limite blando: el motor no puede centrarlo -> fallo.
-            if(lws.angle > ANGULO_LIMITE_MOTOR || lws.angle < -ANGULO_LIMITE_MOTOR){
+            if(lws.angle > angulo_limite_motor || lws.angle < -angulo_limite_motor){
               FALLO_EMERGENCIA("Arranque abortado: volante fuera del limite");
             }
             HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);   // habilitar driver
@@ -394,12 +421,17 @@ int main(void)
 
     HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    // Enviar 0x500 a la uDV a 20 Hz
+    // Enviar 0x500 y 0x510 a la uDV a 20 Hz. El 0x510 se emite siempre (no
+    // solo durante la calibracion) para que el resultado/fallo quede visible
+    // aunque el modo ya haya terminado.
     if (now - tiempoDyn >= 50) {
         tiempoDyn = now;
         LWS_Data_t lws = LWS_GetData();
-        int8_t estado_motor = (estado != DIR_INACTIVO) ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
+        int8_t estado_motor = Cal_Activa() ? ESTADO_MOTOR_CALIBRANDO
+                            : (estado != DIR_INACTIVO) ? ESTADO_MOTOR_ON : ESTADO_MOTOR_OFF;
         CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), estado_motor);
+        CAN_Send_CalStatus(&hfdcan1, (uint8_t)Cal_Fase(), (uint8_t)Cal_Error(),
+                           Cal_Centro(), Cal_SemirrangoUtil(), angulo_limite_motor);
     }
     /* USER CODE END WHILE */
 

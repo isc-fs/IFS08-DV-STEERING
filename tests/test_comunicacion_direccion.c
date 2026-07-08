@@ -8,6 +8,7 @@ static void reset(void) {
     Fake_HAL_Reset();
     G_SistemaCAN.motor_start = 0;
     G_SistemaCAN.angulo_deseado = 0.0f;
+    G_SistemaCAN.cal_cmd = 0;
 }
 
 static void test_motor_start_sends_correct_byte(void) {
@@ -168,6 +169,50 @@ static void test_desired_angle_roundtrip(void) {
     }
 }
 
+static void test_cal_cmd_incoming(void) {
+    reset();
+    uint8_t c[1] = {1};
+    CAN_Process_IncomingFrame(CAN_ID_CAL_CMD, c, 1);
+    TEST_CHECK(G_SistemaCAN.cal_cmd == 1);
+
+    // 0x30 NO refresca la vigencia del comando 0x10/0x20: con un 0x10
+    // fresco, recibir 0x30 durante la espera no evita la expiracion.
+    uint8_t m[1] = {1};
+    CAN_Process_IncomingFrame(CAN_ID_MOTOR_CTRL, m, 1);
+    Fake_HAL_AdvanceTick(CMD_TIMEOUT_MS / 2);
+    CAN_Process_IncomingFrame(CAN_ID_CAL_CMD, c, 1);
+    Fake_HAL_AdvanceTick(CMD_TIMEOUT_MS / 2 + 1);
+    TEST_CHECK(CAN_ComandoExpirado() == true);
+
+    // frame corto (DLC=0): descartado
+    reset();
+    CAN_Process_IncomingFrame(CAN_ID_CAL_CMD, c, 0);
+    TEST_CHECK(G_SistemaCAN.cal_cmd == 0);
+}
+
+static void test_cal_status_packing(void) {
+    reset();
+    // fase=6 (BARRIDO_POS), error=0, centro=+1.5, semirrango=72.0, limite=62.0
+    CAN_Send_CalStatus(NULL, 6, 0, 1.5f, 72.0f, 62.0f);
+    TEST_CHECK(fake_can_tx_last.identifier == CAN_ID_CAL_STATUS);
+    TEST_CHECK(fake_can_tx_last.data_length == FDCAN_DLC_BYTES_8);
+    TEST_CHECK(fake_can_tx_last.data[0] == 6);
+    TEST_CHECK(fake_can_tx_last.data[1] == 0);
+    int16_t centro = (int16_t)(fake_can_tx_last.data[2] | (fake_can_tx_last.data[3] << 8));
+    int16_t semi   = (int16_t)(fake_can_tx_last.data[4] | (fake_can_tx_last.data[5] << 8));
+    int16_t lim    = (int16_t)(fake_can_tx_last.data[6] | (fake_can_tx_last.data[7] << 8));
+    TEST_CHECK(centro == 15);
+    TEST_CHECK(semi == 720);
+    TEST_CHECK(lim == 620);
+
+    // angulo negativo y saturacion
+    CAN_Send_CalStatus(NULL, 10, 3, -5.0f, 10000.0f, 0.0f);
+    centro = (int16_t)(fake_can_tx_last.data[2] | (fake_can_tx_last.data[3] << 8));
+    semi   = (int16_t)(fake_can_tx_last.data[4] | (fake_can_tx_last.data[5] << 8));
+    TEST_CHECK(centro == -50);
+    TEST_CHECK(semi == 32767);
+}
+
 TEST_MAIN_BEGIN()
     TEST_RUN(test_motor_start_sends_correct_byte);
     TEST_RUN(test_desired_angle_scaling_positive);
@@ -182,4 +227,6 @@ TEST_MAIN_BEGIN()
     TEST_RUN(test_dynamics_packing_saturates);
     TEST_RUN(test_command_staleness);
     TEST_RUN(test_desired_angle_roundtrip);
+    TEST_RUN(test_cal_cmd_incoming);
+    TEST_RUN(test_cal_status_packing);
 TEST_MAIN_END()

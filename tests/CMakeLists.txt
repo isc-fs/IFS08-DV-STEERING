@@ -33,7 +33,7 @@ set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 # quoted lookup falls through to fakes/main.h via the include path below.
 set(STAGE_DIR ${CMAKE_CURRENT_BINARY_DIR}/staged_inc)
 file(MAKE_DIRECTORY ${STAGE_DIR})
-foreach(hdr comunicacion_direccion.h lws_sensor.h stepper.h direccion_control.h)
+foreach(hdr comunicacion_direccion.h lws_sensor.h stepper.h direccion_control.h calibracion.h cal_storage.h)
     configure_file(${REPO_ROOT}/Core/Inc/${hdr} ${STAGE_DIR}/${hdr} COPYONLY)
 endforeach()
 
@@ -77,3 +77,14 @@ add_executable(test_direccion_control
 target_include_directories(test_direccion_control PRIVATE ${FAKE_INCLUDE_DIRS})
 target_link_libraries(test_direccion_control PRIVATE hal_fakes)
 add_test(NAME test_direccion_control COMMAND test_direccion_control)
+
+add_executable(test_calibracion
+    test_calibracion.c
+    ${REPO_ROOT}/Core/Src/calibracion.c
+    ${REPO_ROOT}/Core/Src/direccion_control.c
+    ${REPO_ROOT}/Core/Src/lws_sensor.c
+    fakes/fake_stepper.c
+)
+target_include_directories(test_calibracion PRIVATE ${FAKE_INCLUDE_DIRS})
+target_link_libraries(test_calibracion PRIVATE hal_fakes)
+add_test(NAME test_calibracion COMMAND test_calibracion)

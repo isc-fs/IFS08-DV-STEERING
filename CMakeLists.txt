@@ -51,6 +51,8 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     Core/Src/lws_sensor.c
     Core/Src/comunicacion_direccion.c
     Core/Src/direccion_control.c
+    Core/Src/calibracion.c
+    Core/Src/cal_storage_flash.c
 )
 
 # Add include paths

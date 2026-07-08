@@ -1,7 +1,7 @@
 #include "comunicacion_direccion.h"
 #include "main.h"
 
-CAN_Sistema_t G_SistemaCAN = {0, 0.0f};
+CAN_Sistema_t G_SistemaCAN = {0, 0.0f, 0};
 
 static volatile uint32_t cmd_last_rx_ms = 0;   // sello de tiempo del ultimo 0x10/0x20
 static volatile uint8_t  cmd_visto      = 0;   // 1 tras recibir el primer comando
@@ -69,6 +69,31 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
     HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
+// int16 LE a 0.1 deg/bit, saturado (los angulos de calibracion superan el
+// rango del empaquetado int8 x0.5 del 0x500).
+static void Empaqueta_Angulo_DeciDeg(uint8_t *dst, float grados) {
+    float escalado = grados * 10.0f;
+    if (escalado >  32767.0f) escalado =  32767.0f;
+    else if (escalado < -32768.0f) escalado = -32768.0f;
+    int16_t raw = (int16_t)escalado;
+    dst[0] = (uint8_t)(raw & 0xFF);
+    dst[1] = (uint8_t)((raw >> 8) & 0xFF);
+}
+
+void CAN_Send_CalStatus(FDCAN_HandleTypeDef *hfdcan, uint8_t fase, uint8_t error, float centro, float semirrango, float limite) {
+    FDCAN_TxHeaderTypeDef TxHeader;
+    uint8_t data[8] = {0};
+
+    data[0] = fase;
+    data[1] = error;
+    Empaqueta_Angulo_DeciDeg(&data[2], centro);
+    Empaqueta_Angulo_DeciDeg(&data[4], semirrango);
+    Empaqueta_Angulo_DeciDeg(&data[6], limite);
+
+    Prepare_TxHeader(&TxHeader, CAN_ID_CAL_STATUS, FDCAN_DLC_BYTES_8);
+    HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
+}
+
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len) {
     switch (identifier) {
         case CAN_ID_MOTOR_CTRL:
@@ -96,6 +121,13 @@ void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len) 
             cmd_visto      = 1;
             break;
         }
+
+        case CAN_ID_CAL_CMD:
+            if (len < 1) return;
+            // Solo se anota: el bucle de main lo consume y gatea (la
+            // calibracion solo puede iniciarse con el motor inactivo).
+            G_SistemaCAN.cal_cmd = data[0];
+            break;
     }
 }
 

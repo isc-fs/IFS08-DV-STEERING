@@ -6,10 +6,13 @@
 
 #define CAN_ID_MOTOR_CTRL              0x10
 #define CAN_ID_ANGULO_CMD              0x20
+#define CAN_ID_CAL_CMD                 0x30   // byte0: 1=iniciar calibracion, 2=abortar (ver calibracion.h)
 #define CAN_ID_DV_DRIVING_DYNAMICS_1   0x500
+#define CAN_ID_CAL_STATUS              0x510  // estado de calibracion (fase/error/centro/semirrango/limite)
 
 #define ESTADO_MOTOR_OFF               0   // Motor no arrancado (motor_start=0)
 #define ESTADO_MOTOR_ON                1   // Operando con normalidad
+#define ESTADO_MOTOR_CALIBRANDO        2   // Modo calibracion de fin de carrera activo (la uDV NO debe mandar 0x10/0x20)
 #define ESTADO_MOTOR_EMERGENCIA        (-1) // Corte absoluto: fallo grave, requiere reset fisico
 
 // Valor del byte 0 en 0x10 que efectivamente arranca el motor. Cualquier otro
@@ -31,6 +34,10 @@
 typedef struct {
     uint8_t  motor_start;
     float    angulo_deseado;   // Lo guardamos como float para usarlo fácil en el código
+    // Ultimo comando 0x30 recibido, pendiente de consumir (el bucle de main
+    // lo lee, lo gatea segun el estado y lo pone a 0). No refresca el
+    // timeout de comando: la calibracion tiene su propio timeout.
+    volatile uint8_t cal_cmd;
 } CAN_Sistema_t;
 
 extern CAN_Sistema_t G_SistemaCAN;
@@ -39,6 +46,13 @@ extern CAN_Sistema_t G_SistemaCAN;
 HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state);
 HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
 void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor, int8_t estado_motor);
+
+// Estado de la calibracion de fin de carrera (0x510, 8 bytes):
+//   byte 0: fase (CalFase_t)   byte 1: error (CalError_t)
+//   bytes 2-3: centro          int16 LE x0.1 deg
+//   bytes 4-5: semirrango util int16 LE x0.1 deg
+//   bytes 6-7: limite motor    int16 LE x0.1 deg
+void CAN_Send_CalStatus(FDCAN_HandleTypeDef *hfdcan, uint8_t fase, uint8_t error, float centro, float semirrango, float limite);
 
 /* --- Funciones para el RECEPTOR --- */
 // len = numero de bytes de datos del frame; minimo 1 byte para 0x10 y 0x20

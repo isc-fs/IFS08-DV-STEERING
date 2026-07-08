@@ -6,7 +6,7 @@
 
 /* Parametros de control (ajustar segun el hardware fisico) */
 #define REDUCTORA 20                                        //Relacion de la reductora + engranajes
-#define ANGULO_LIMITE_MOTOR 60                               //Angulo que el motor no excedera
+#define ANGULO_LIMITE_MOTOR 60                               //Angulo que el motor no excedera (por defecto, sin calibracion)
 #define ANGULO_LIMITE_RECENTRADO (ANGULO_LIMITE_MOTOR + 5)   //Si se supera, se intenta volver a 0 antes de apagar
 #define ANGULO_LIMITE_EMERGENCIA 70                          //Angulo en el que se apaga el motor por emergencia
 #define STEPS_POR_REVOLUCION 1600
@@ -18,6 +18,14 @@
 
 extern float offset;    // Offset de calibracion: "0 grados" logico = posicion fisica centrada
 extern bool  arrancado; // true tras completar Arranque(); gatea el chequeo de divergencia
+
+// Limites de runtime. Arrancan en los #define de arriba; la calibracion de
+// fin de carrera (calibracion.c) los deriva del semirrango util medido.
+// Invariante: angulo_limite_motor < angulo_limite_recentrado < angulo_limite_emergencia.
+extern float angulo_limite_motor;
+extern float angulo_limite_recentrado;
+extern float angulo_limite_emergencia;
+void Limites_PorDefecto(void);   // restaura los #define (arranque y tests)
 
 // Activa (por defecto) los gates de LWS_Sano() en la maquina de estados de
 // main.c (arranque/settle/homing/operativo). Ponerla a false SOLO para banco
