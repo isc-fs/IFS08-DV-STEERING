@@ -3,11 +3,11 @@
 
 CAN_Sistema_t G_SistemaCAN = {0, 0.0f, 0};
 
-static volatile uint32_t cmd_last_rx_ms = 0;   // sello de tiempo del ultimo 0x10/0x20
+static volatile uint32_t cmd_last_rx_ms = 0;   // sello de tiempo del ultimo 0x520/0x521
 static volatile uint8_t  cmd_visto      = 0;   // 1 tras recibir el primer comando
 
 // Satura el angulo (en 0.5 deg/bit) al rango de int8 antes del cast, para que
-// un angulo grande no se envuelva y cambie de signo en la telemetria 0x500.
+// un angulo grande no se envuelva y cambie de signo en la telemetria 0x528.
 static uint8_t Empaqueta_Angulo_HalfDeg(float grados) {
     float escalado = grados * 2.0f;
     if (escalado >  127.0f) escalado =  127.0f;
@@ -70,7 +70,7 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
 }
 
 // int16 LE a 0.1 deg/bit, saturado (los angulos de calibracion superan el
-// rango del empaquetado int8 x0.5 del 0x500).
+// rango del empaquetado int8 x0.5 del 0x528).
 static void Empaqueta_Angulo_DeciDeg(uint8_t *dst, float grados) {
     float escalado = grados * 10.0f;
     if (escalado >  32767.0f) escalado =  32767.0f;

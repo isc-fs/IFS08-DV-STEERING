@@ -4,29 +4,38 @@
 #include "main.h"
 #include <stdbool.h>
 
-#define CAN_ID_MOTOR_CTRL              0x10
-#define CAN_ID_ANGULO_CMD              0x20
-#define CAN_ID_CAL_CMD                 0x30   // byte0: 1=iniciar calibracion, 2=abortar (ver calibracion.h)
-#define CAN_ID_DV_DRIVING_DYNAMICS_1   0x500
-#define CAN_ID_CAL_STATUS              0x510  // estado de calibracion (fase/error/centro/semirrango/limite)
+// IDs de direccion en el bus compartido (FDCAN1 de la direccion == FDCAN3 de
+// la uDV == FDCAN1 del AMI). Bloque 0x520-0x529, elegido DELIBERADAMENTE por
+// encima de los frames del AMI (0x503 mission select, 0x50A ACK) para que la
+// direccion pierda siempre el arbitraje CAN frente al AMI (ID mas bajo gana).
+// Dentro del bloque, los comandos uDV->direccion (0x520-0x522) ganan a la
+// telemetria direccion->uDV (0x528-0x529). Los IDs del sensor LWS (0x2B0
+// estado, 0x7C0 config) los fija Bosch en hardware y no se pueden mover.
+// Espejo uDV: IFS08-DV-uDV Core/Src/can_interface.cpp (CAN_ID_STEER_*) --
+// cambiar aqui exige cambiar alli y flashear ambos a la vez.
+#define CAN_ID_MOTOR_CTRL              0x520   // uDV->dir: byte0 motor_start
+#define CAN_ID_ANGULO_CMD              0x521   // uDV->dir: int32 LE x100 deg
+#define CAN_ID_CAL_CMD                 0x522   // uDV->dir: byte0 1=iniciar calibracion, 2=abortar (ver calibracion.h)
+#define CAN_ID_DV_DRIVING_DYNAMICS_1   0x528   // dir->uDV: layout DV DrivingDynamics1 (antes 0x500)
+#define CAN_ID_CAL_STATUS              0x529   // dir->uDV: estado de calibracion (fase/error/centro/semirrango/limite)
 
 #define ESTADO_MOTOR_OFF               0   // Motor no arrancado (motor_start=0)
 #define ESTADO_MOTOR_ON                1   // Operando con normalidad
-#define ESTADO_MOTOR_CALIBRANDO        2   // Modo calibracion de fin de carrera activo (la uDV NO debe mandar 0x10/0x20)
+#define ESTADO_MOTOR_CALIBRANDO        2   // Modo calibracion de fin de carrera activo (la uDV NO debe mandar 0x520/0x521)
 #define ESTADO_MOTOR_EMERGENCIA        (-1) // Corte absoluto: fallo grave, requiere reset fisico
 
-// Valor del byte 0 en 0x10 que efectivamente arranca el motor. Cualquier otro
+// Valor del byte 0 en 0x520 que efectivamente arranca el motor. Cualquier otro
 // valor (0, 2, o cualquier byte inesperado) se trata como orden de apagado
 // limpio -- ver el gate de motor_start en main.c. Es una parada NO de
 // emergencia: no llama a Apagar_Y_Parpadear_Para_Siempre(), no requiere reset
-// fisico, y el motor puede volver a arrancarse mandando 0x10=1 de nuevo.
+// fisico, y el motor puede volver a arrancarse mandando 0x520=1 de nuevo.
 #define MOTOR_CMD_ON                   1
 
-// Tiempo maximo sin recibir un comando (0x10 o 0x20) de la uDV antes de
+// Tiempo maximo sin recibir un comando (0x520 o 0x521) de la uDV antes de
 // considerar el enlace de control caido. Con el motor en marcha, expirar
 // este plazo dispara el corte absoluto (una uDV muerta NO debe dejar la
 // direccion fija en el ultimo angulo).
-// La uDV (IFS08-DV-uDV, can_task.cpp) emite el angulo 0x20 cada
+// La uDV (IFS08-DV-uDV, can_task.cpp) emite el angulo 0x521 cada
 // STEER_PING_INTERVAL_MS = 200 ms; se fija el timeout a 3x esa cadencia para
 // tolerar jitter y hasta 2 frames perdidos sin cortar en falso.
 #define CMD_TIMEOUT_MS                 600u
@@ -34,7 +43,7 @@
 typedef struct {
     uint8_t  motor_start;
     float    angulo_deseado;   // Lo guardamos como float para usarlo fácil en el código
-    // Ultimo comando 0x30 recibido, pendiente de consumir (el bucle de main
+    // Ultimo comando 0x522 recibido, pendiente de consumir (el bucle de main
     // lo lee, lo gatea segun el estado y lo pone a 0). No refresca el
     // timeout de comando: la calibracion tiene su propio timeout.
     volatile uint8_t cal_cmd;
@@ -47,7 +56,7 @@ HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state
 HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
 void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor, int8_t estado_motor);
 
-// Estado de la calibracion de fin de carrera (0x510, 8 bytes):
+// Estado de la calibracion de fin de carrera (0x529, 8 bytes):
 //   byte 0: fase (CalFase_t)   byte 1: error (CalError_t)
 //   bytes 2-3: centro          int16 LE x0.1 deg
 //   bytes 4-5: semirrango util int16 LE x0.1 deg
@@ -55,8 +64,8 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
 void CAN_Send_CalStatus(FDCAN_HandleTypeDef *hfdcan, uint8_t fase, uint8_t error, float centro, float semirrango, float limite);
 
 /* --- Funciones para el RECEPTOR --- */
-// len = numero de bytes de datos del frame; minimo 1 byte para 0x10 y 0x20
-// (un frame con DLC=0 se descarta). En 0x20, los bytes que falten hasta el
+// len = numero de bytes de datos del frame; minimo 1 byte para 0x520 y 0x521
+// (un frame con DLC=0 se descarta). En 0x521, los bytes que falten hasta el
 // int32 completo (len<4) se tratan como 0, no como error.
 void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len);
 

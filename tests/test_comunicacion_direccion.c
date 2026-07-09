@@ -119,7 +119,7 @@ static void test_zero_dlc_rejected(void) {
 }
 
 static void test_angulo_short_frame_zero_pads(void) {
-    // 0x20 acepta DLC 1-3: los bytes que faltan hasta el int32 se tratan
+    // 0x521 acepta DLC 1-3: los bytes que faltan hasta el int32 se tratan
     // como 0, no se leen del buffer (que podria arrastrar un frame previo).
     reset();
     uint8_t d1[8] = {10, 0xAA, 0xBB, 0xCC};   // solo byte 0 es del frame actual
@@ -175,8 +175,8 @@ static void test_cal_cmd_incoming(void) {
     CAN_Process_IncomingFrame(CAN_ID_CAL_CMD, c, 1);
     TEST_CHECK(G_SistemaCAN.cal_cmd == 1);
 
-    // 0x30 NO refresca la vigencia del comando 0x10/0x20: con un 0x10
-    // fresco, recibir 0x30 durante la espera no evita la expiracion.
+    // 0x522 NO refresca la vigencia del comando 0x520/0x521: con un 0x520
+    // fresco, recibir 0x522 durante la espera no evita la expiracion.
     uint8_t m[1] = {1};
     CAN_Process_IncomingFrame(CAN_ID_MOTOR_CTRL, m, 1);
     Fake_HAL_AdvanceTick(CMD_TIMEOUT_MS / 2);

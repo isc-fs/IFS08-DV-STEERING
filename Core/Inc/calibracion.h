@@ -12,7 +12,7 @@
  * no meter el par de bloqueo del paso a paso x REDUCTORA en los extremos
  * mecanicos de la cremallera):
  *
- *   1. La uDV (o un portatil en el bus) manda 0x30 byte0=1 con el motor
+ *   1. La uDV (o un portatil en el bus) manda 0x522 byte0=1 con el motor
  *      inactivo. El driver queda deshabilitado (D6 bajo): el volante gira
  *      libre.
  *   2. El operario lleva el volante a un tope y lo mantiene ~2 s: el LWS
@@ -26,11 +26,11 @@
  *      motor/LWS. Exito -> motor apagado, calibracion activa.
  *
  * Todo el modo es no bloqueante: main.c llama Cal_Tick() en cada
- * iteracion mientras Cal_Activa(). Abortable con 0x30 byte0=2 y con
- * timeout global. El progreso se difunde en el frame 0x510.
+ * iteracion mientras Cal_Activa(). Abortable con 0x522 byte0=2 y con
+ * timeout global. El progreso se difunde en el frame 0x529.
  */
 
-/* Comandos aceptados en 0x30 byte0 (ver comunicacion_direccion.h) */
+/* Comandos aceptados en 0x522 byte0 (ver comunicacion_direccion.h) */
 #define CAL_CMD_INICIAR 1
 #define CAL_CMD_ABORTAR 2
 
@@ -53,7 +53,7 @@
 #define CAL_MARGEN_RECENTRADO  5.0f
 #define CAL_MARGEN_EMERGENCIA  2.0f
 
-/* Fases (byte 0 del frame 0x510) */
+/* Fases (byte 0 del frame 0x529) */
 typedef enum {
   CAL_INACTIVA      = 0,
   CAL_EXTREMO_A     = 1,   /* esperando el primer tope mantenido (cualquier lado) */
@@ -68,7 +68,7 @@ typedef enum {
   CAL_FALLO         = 10   /* terminal: fallo, ver CalError_t */
 } CalFase_t;
 
-/* Codigos de error (byte 1 del frame 0x510) */
+/* Codigos de error (byte 1 del frame 0x529) */
 typedef enum {
   CAL_ERR_NINGUNO     = 0,
   CAL_ERR_LWS         = 1,   /* LWS caido/no sano en una fase motorizada */
@@ -77,7 +77,7 @@ typedef enum {
   CAL_ERR_CENTRO      = 4,   /* |centro| > CAL_CENTRO_MAX: cero del LWS desviado */
   CAL_ERR_FLASH       = 5,   /* fallo al persistir en flash */
   CAL_ERR_DIVERGENCIA = 6,   /* divergencia motor/LWS durante el barrido */
-  CAL_ERR_ABORTADO    = 7,   /* abortada por 0x30=2 */
+  CAL_ERR_ABORTADO    = 7,   /* abortada por 0x522=2 */
   CAL_ERR_EMERGENCIA  = 8    /* angulo de emergencia excedido durante el barrido */
 } CalError_t;
 
@@ -88,7 +88,7 @@ void Cal_Abortar(void);
 bool Cal_Activa(void);
 void Cal_Tick(uint32_t now);      /* una vez por iteracion del bucle mientras Cal_Activa() */
 
-/* Para el frame de estado 0x510 y diagnostico */
+/* Para el frame de estado 0x529 y diagnostico */
 CalFase_t  Cal_Fase(void);
 CalError_t Cal_Error(void);
 float      Cal_Centro(void);          /* (extremo_pos + extremo_neg)/2, 0 si no calibrada */
