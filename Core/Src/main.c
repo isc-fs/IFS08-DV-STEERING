@@ -280,6 +280,9 @@ int main(void)
       }
     }
   }
+  // Difundir el resultado del re-cero a la uDV (0x528 byte 6), continuamente.
+  CAN_Set_CalArranqueOk(cal_ok ? 1u : 0u);
+
   if(cal_ok){
     // Exito confirmado por el sensor: 20 parpadeos rapidos.
     for(int i=0; i<20; i++){

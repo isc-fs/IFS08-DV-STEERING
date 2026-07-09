@@ -54,7 +54,18 @@ extern CAN_Sistema_t G_SistemaCAN;
 /* --- Funciones para el EMISOR --- */
 HAL_StatusTypeDef CAN_Send_MotorStart(FDCAN_HandleTypeDef *hfdcan, uint8_t state);
 HAL_StatusTypeDef CAN_Send_DesiredAngle(FDCAN_HandleTypeDef *hfdcan, float angle);
+// DrivingDynamics1 (0x528, dir->uDV, 8 bytes, 100 Hz):
+//   byte 2: angulo LWS       byte 3: angulo objetivo   (int8 x0.5 deg)
+//   byte 4: angulo motor     byte 5: estado motor (ESTADO_MOTOR_*)
+//   byte 6: calibracion de arranque OK (1 = re-cero del LWS confirmado al
+//           encender, 0 = fallo/aun no hecho). Ver CAN_Set_CalArranqueOk.
 void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, float steer_target, float steer_motor, int8_t estado_motor);
+
+// Fija el flag de "calibracion de arranque OK" que se difunde en el byte 6
+// del 0x528. Se llama una vez tras el re-cero del LWS en el arranque; el
+// valor se emite de forma continua (100 Hz) para que la uDV lo tenga
+// siempre vigente aunque arranque despues que la direccion.
+void CAN_Set_CalArranqueOk(uint8_t ok);
 
 // Estado de la calibracion de fin de carrera (0x529, 8 bytes):
 //   byte 0: fase (CalFase_t)   byte 1: error (CalError_t)
