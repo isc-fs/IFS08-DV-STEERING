@@ -183,8 +183,8 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *hfdcan, uint32_t RxFifo0ITs)
   if (HAL_FDCAN_GetRxMessage(hfdcan, FDCAN_RX_FIFO0,&RxHeader, RxData) != HAL_OK) return;
 
   // Discriminacion de bus: el LWS y los comandos de la uDV viven en FDCAN1
-  // (es el bus por el que la direccion transmite 0x500 y calibra el LWS).
-  // Ignorar trafico de FDCAN2/FDCAN3 para que una ID 0x10/0x20 ajena en otro
+  // (es el bus por el que la direccion transmite 0x528 y calibra el LWS).
+  // Ignorar trafico de FDCAN2/FDCAN3 para que una ID 0x520/0x521 ajena en otro
   // bus del coche no pueda arrancar el motor ni mandar un angulo.
   if (hfdcan->Instance != FDCAN1) return;
 
@@ -255,35 +255,53 @@ int main(void)
   CAN_Bus_Init(&hfdcan2);
   CAN_Bus_Init(&hfdcan3);
 
-  //Rutina de calibracion sensor (solo en arranque, previa al bucle)
-  if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
-    if(LWS_Calibrate(&hfdcan1) == HAL_OK){
-      // Exito confirmado por el sensor (CAL=1, angulo ~0): 20 parpadeos rapidos
-      for(int i=0; i<20; i++){
-        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
-        Espera_ms(10);
-        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
-        Espera_ms(20);
-      }
-    }else{
-      // El sensor NO confirmo la calibracion: 5 parpadeos lentos. Se sigue
-      // arrancando: con CAL=0 el LWS emite el sentinel 0x7FFF y LWS_Sano()
-      // ya impide homar/operar (con LWS_Seguridad_Activa) hasta recalibrar.
-      for(int i=0; i<5; i++){
-        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
-        Espera_ms(300);
-        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
-        Espera_ms(300);
-      }
+  // === Calibracion del LWS en CADA arranque (workflow simplificado) ========
+  // El motor (servo iSV57T en modo posicion/pulsos) referencia su 0 a la
+  // posicion del eje al energizarse: "olvida" el pasado en cada ciclo de
+  // potencia (sin absoluto multivuelta, enable ON por defecto). Por eso NO
+  // hace falta la calibracion de fin de carrera (topes + flash + barrido):
+  // con el volante centrado fisicamente al encender, basta con re-cero del
+  // sensor -- se resetea la config del LWS (CCW=5h) y se fija el nuevo 0
+  // (CCW=3h) por CAN, igual que hacia la vieja rutina de calibracion.
+  // IMPORTANTE: el operario DEBE dejar el volante RECTO antes de encender.
+  // Los limites de angulo quedan en sus valores por defecto (ANGULO_LIMITE_*).
+  // LWS_Calibrate ya confirma el re-cero contra el bit CAL del sensor (CAL=1,
+  // angulo ~0) y devuelve HAL_ERROR si no cuaja, asi que su retorno es la
+  // verificacion -- no hace falta re-sondear el angulo aqui.
+  bool cal_ok = (LWS_Calibrate(&hfdcan1) == HAL_OK);
+  // Difundir el resultado del re-cero a la uDV (0x528 byte 6), continuamente.
+  CAN_Set_CalArranqueOk(cal_ok ? 1u : 0u);
+
+  if(cal_ok){
+    // Exito confirmado por el sensor: 20 parpadeos rapidos.
+    for(int i=0; i<20; i++){
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      Espera_ms(10);
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      Espera_ms(20);
+    }
+  }else{
+    // El sensor NO confirmo el cero: 5 parpadeos lentos. Se continua el
+    // arranque igualmente; con LWS_Seguridad_Activa el gate de LWS_Sano()
+    // ya impide homar/operar hasta que el sensor este sano y calibrado.
+    printf("ARRANQUE: el LWS no confirmo el cero -- revisar sensor/bus\n");
+    for(int i=0; i<5; i++){
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      Espera_ms(300);
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      Espera_ms(300);
     }
   }
 
   Stepper_Init();
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
-  // Cargar la calibracion de fin de carrera (si existe) y derivar los
-  // limites de runtime; sin registro valido quedan los valores por defecto.
-  Cal_Init();
+  // Calibracion de fin de carrera: NO se aplica al arranque (workflow
+  // simplificado, ver arriba). Cal_Init() no se llama, asi que los limites
+  // quedan en los valores por defecto y no dependen de ningun registro en
+  // flash. El modo de fin de carrera sigue disponible bajo demanda por CAN
+  // (0x522) y su estado se sigue difundiendo en 0x529 -- no se retira ningun
+  // canal de comunicacion con la uDV.
 
   // Arrancar el watchdog tras la calibracion (que bloquea >2 s) y antes del
   // bucle: a partir de aqui un cuelgue con el motor energizado fuerza un reset.
@@ -296,8 +314,8 @@ int main(void)
   // Maquina de estados NO BLOQUEANTE: el bucle no usa HAL_Delay, asi que las
   // comprobaciones de seguridad corren en cada iteracion incluso durante el
   // homing y el recentrado. Los tiempos se miden con HAL_GetTick.
-  uint32_t tiempoDyn=0;         // cadencia de 0x500 DrivingDynamics1 (100 Hz)
-  uint32_t tiempoCal=0;         // cadencia de 0x510 CalStatus (20 Hz)
+  uint32_t tiempoDyn=0;         // cadencia de 0x528 DrivingDynamics1 (100 Hz)
+  uint32_t tiempoCal=0;         // cadencia de 0x529 CalStatus (20 Hz)
   uint32_t t_estado=0;          // sello de tiempo de entrada al estado actual (settle/homing/recentrado)
   float homing_grados=0.0f;     // angulo a cancelar, capturado al iniciar el homing
   EstadoDireccion_t estado = DIR_INACTIVO;
@@ -308,7 +326,7 @@ int main(void)
 
     uint32_t now = HAL_GetTick();
 
-    // Consumir el comando de calibracion 0x30 (si lo hay). Solo se puede
+    // Consumir el comando de calibracion 0x522 (si lo hay). Solo se puede
     // iniciar con el motor inactivo y sin motor_start: la calibracion y la
     // operacion normal son mutuamente excluyentes.
     uint8_t cal_cmd = G_SistemaCAN.cal_cmd;
@@ -318,7 +336,7 @@ int main(void)
         if(!Cal_Activa() && estado == DIR_INACTIVO && G_SistemaCAN.motor_start != MOTOR_CMD_ON){
           Cal_Iniciar(now);
         }else{
-          printf("CAL: 0x30 rechazado (motor activo o calibracion en curso)\n");
+          printf("CAL: 0x522 rechazado (motor activo o calibracion en curso)\n");
         }
       }else if(cal_cmd == CAL_CMD_ABORTAR){
         Cal_Abortar();
@@ -328,11 +346,11 @@ int main(void)
     if(Cal_Activa()){
       // Modo calibracion: gestiona el driver y el movimiento el mismo; la
       // supervision normal no corre (el volante debe poder superar los
-      // limites al buscar los topes). Abortable por 0x30=2 y por timeout.
+      // limites al buscar los topes). Abortable por 0x522=2 y por timeout.
       Cal_Tick(now);
     }else if(G_SistemaCAN.motor_start != MOTOR_CMD_ON){
       // motor_start != 1 (0, 2, o cualquier otro byte): parada limpia y NO de
-      // emergencia -- no requiere reset fisico, re-homing al reactivar con 0x10=1.
+      // emergencia -- no requiere reset fisico, re-homing al reactivar con 0x520=1.
       // Motor desactivado: parada limpia desde cualquier estado y re-homing al reactivar.
       if(estado != DIR_INACTIVO){
         Stepper_Stop();
@@ -434,7 +452,7 @@ int main(void)
 
     HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
-    // Enviar 0x500 (DrivingDynamics1) a la uDV a 100 Hz (10 ms). El LWS emite
+    // Enviar 0x528 (DrivingDynamics1) a la uDV a 100 Hz (10 ms). El LWS emite
     // 0x2B0 a 100 Hz y la uDV publica steering_angle a 100 Hz, asi que enviar a
     // 100 Hz lleva medidas frescas y evita que la uDV repita (ZOH) 5x el valor.
     if (now - tiempoDyn >= 10) {
@@ -445,7 +463,7 @@ int main(void)
         CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), estado_motor);
     }
 
-    // 0x510 (CalStatus) sigue a 20 Hz (50 ms): es estado de calibracion, no
+    // 0x529 (CalStatus) sigue a 20 Hz (50 ms): es estado de calibracion, no
     // telemetria de control, y no necesita 100 Hz. Se emite siempre (no solo
     // durante la calibracion) para que el resultado/fallo quede visible aunque
     // el modo ya haya terminado.
@@ -627,7 +645,7 @@ static void MX_FDCAN1_Init(void)
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
   hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
-  /* Single-shot TX (no auto-retransmission): 0x500/0x510 are periodic telemetry,
+  /* Single-shot TX (no auto-retransmission): 0x528/0x529 are periodic telemetry,
    * so a lost frame is superseded by the next one (<=10 ms). With retransmission
    * ON, a frame that gets no ACK (peer absent at boot / bus fault) is retried
    * forever, jams the 32-slot TX FIFO full (observed: PSR error-passive, TXFQS

@@ -3,11 +3,19 @@
 
 CAN_Sistema_t G_SistemaCAN = {0, 0.0f, 0};
 
-static volatile uint32_t cmd_last_rx_ms = 0;   // sello de tiempo del ultimo 0x10/0x20
+static volatile uint32_t cmd_last_rx_ms = 0;   // sello de tiempo del ultimo 0x520/0x521
 static volatile uint8_t  cmd_visto      = 0;   // 1 tras recibir el primer comando
 
+// Resultado del re-cero del LWS en el arranque; se difunde en 0x528 byte 6.
+// Arranca en 0 (no calibrado) hasta que el arranque confirme el re-cero.
+static volatile uint8_t  cal_arranque_ok = 0;
+
+void CAN_Set_CalArranqueOk(uint8_t ok) {
+    cal_arranque_ok = ok ? 1u : 0u;
+}
+
 // Satura el angulo (en 0.5 deg/bit) al rango de int8 antes del cast, para que
-// un angulo grande no se envuelva y cambie de signo en la telemetria 0x500.
+// un angulo grande no se envuelva y cambie de signo en la telemetria 0x528.
 static uint8_t Empaqueta_Angulo_HalfDeg(float grados) {
     float escalado = grados * 2.0f;
     if (escalado >  127.0f) escalado =  127.0f;
@@ -64,13 +72,15 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
     data[4] = Empaqueta_Angulo_HalfDeg(steer_motor);
     // bit 40-47: Estado motor, signed: ESTADO_MOTOR_OFF/ON/EMERGENCIA
     data[5] = (uint8_t)estado_motor;
+    // bit 48-55: calibracion de arranque OK (re-cero del LWS confirmado)
+    data[6] = cal_arranque_ok;
 
     Prepare_TxHeader(&TxHeader, CAN_ID_DV_DRIVING_DYNAMICS_1, FDCAN_DLC_BYTES_8);
     HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &TxHeader, data);
 }
 
 // int16 LE a 0.1 deg/bit, saturado (los angulos de calibracion superan el
-// rango del empaquetado int8 x0.5 del 0x500).
+// rango del empaquetado int8 x0.5 del 0x528).
 static void Empaqueta_Angulo_DeciDeg(uint8_t *dst, float grados) {
     float escalado = grados * 10.0f;
     if (escalado >  32767.0f) escalado =  32767.0f;

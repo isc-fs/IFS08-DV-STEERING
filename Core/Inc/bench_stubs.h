@@ -12,7 +12,7 @@
 
 /* A 1: los fallos que normalmente disparan el corte absoluto
  * (Apagar_Y_Parpadear_Para_Siempre: halt permanente + difusion de
- * ESTADO_MOTOR_EMERGENCIA en 0x500, que fuerza AS EMERGENCY en la uDV)
+ * ESTADO_MOTOR_EMERGENCIA en 0x528, que fuerza AS EMERGENCY en la uDV)
  * se SUPRIMEN: se registra un aviso por USB CDC (1 Hz) y el control sigue.
  * Cubre: angulo de emergencia, timeout de comando uDV, divergencia
  * motor/LWS, timeout de homing, limite de recentrado y aborto de arranque.

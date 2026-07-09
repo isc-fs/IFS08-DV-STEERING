@@ -45,6 +45,7 @@ static void test_desired_angle_scaling_negative(void) {
 
 static void test_driving_dynamics_packing(void) {
     reset();
+    CAN_Set_CalArranqueOk(0);   /* byte 6 refleja el flag; por defecto 0 */
     CAN_Send_DrivingDynamics1(NULL, 12.5f, -8.0f, 3.5f, ESTADO_MOTOR_ON);
 
     TEST_CHECK(fake_can_tx_last.identifier == CAN_ID_DV_DRIVING_DYNAMICS_1);
@@ -55,6 +56,20 @@ static void test_driving_dynamics_packing(void) {
     TEST_CHECK((int8_t)fake_can_tx_last.data[3] == -16);  /* -8.0 * 2  */
     TEST_CHECK((int8_t)fake_can_tx_last.data[4] == 7);    /* 3.5 * 2   */
     TEST_CHECK((int8_t)fake_can_tx_last.data[5] == ESTADO_MOTOR_ON);
+    TEST_CHECK(fake_can_tx_last.data[6] == 0);            /* cal arranque no OK */
+}
+
+static void test_driving_dynamics_cal_arranque_flag(void) {
+    /* El flag de calibracion de arranque (byte 6) se difunde de forma
+     * continua: una vez fijado, todos los 0x528 posteriores lo llevan. */
+    reset();
+    CAN_Set_CalArranqueOk(1);
+    CAN_Send_DrivingDynamics1(NULL, 0.0f, 0.0f, 0.0f, ESTADO_MOTOR_OFF);
+    TEST_CHECK(fake_can_tx_last.data[6] == 1);
+
+    CAN_Set_CalArranqueOk(0);
+    CAN_Send_DrivingDynamics1(NULL, 0.0f, 0.0f, 0.0f, ESTADO_MOTOR_OFF);
+    TEST_CHECK(fake_can_tx_last.data[6] == 0);
 }
 
 static void test_driving_dynamics_emergencia_state(void) {
@@ -119,7 +134,7 @@ static void test_zero_dlc_rejected(void) {
 }
 
 static void test_angulo_short_frame_zero_pads(void) {
-    // 0x20 acepta DLC 1-3: los bytes que faltan hasta el int32 se tratan
+    // 0x521 acepta DLC 1-3: los bytes que faltan hasta el int32 se tratan
     // como 0, no se leen del buffer (que podria arrastrar un frame previo).
     reset();
     uint8_t d1[8] = {10, 0xAA, 0xBB, 0xCC};   // solo byte 0 es del frame actual
@@ -175,8 +190,8 @@ static void test_cal_cmd_incoming(void) {
     CAN_Process_IncomingFrame(CAN_ID_CAL_CMD, c, 1);
     TEST_CHECK(G_SistemaCAN.cal_cmd == 1);
 
-    // 0x30 NO refresca la vigencia del comando 0x10/0x20: con un 0x10
-    // fresco, recibir 0x30 durante la espera no evita la expiracion.
+    // 0x522 NO refresca la vigencia del comando 0x520/0x521: con un 0x520
+    // fresco, recibir 0x522 durante la espera no evita la expiracion.
     uint8_t m[1] = {1};
     CAN_Process_IncomingFrame(CAN_ID_MOTOR_CTRL, m, 1);
     Fake_HAL_AdvanceTick(CMD_TIMEOUT_MS / 2);
@@ -218,6 +233,7 @@ TEST_MAIN_BEGIN()
     TEST_RUN(test_desired_angle_scaling_positive);
     TEST_RUN(test_desired_angle_scaling_negative);
     TEST_RUN(test_driving_dynamics_packing);
+    TEST_RUN(test_driving_dynamics_cal_arranque_flag);
     TEST_RUN(test_driving_dynamics_emergencia_state);
     TEST_RUN(test_process_incoming_frame_motor_start);
     TEST_RUN(test_process_incoming_frame_angulo);
