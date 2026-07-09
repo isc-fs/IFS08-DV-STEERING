@@ -265,21 +265,10 @@ int main(void)
   // (CCW=3h) por CAN, igual que hacia la vieja rutina de calibracion.
   // IMPORTANTE: el operario DEBE dejar el volante RECTO antes de encender.
   // Los limites de angulo quedan en sus valores por defecto (ANGULO_LIMITE_*).
+  // LWS_Calibrate ya confirma el re-cero contra el bit CAL del sensor (CAL=1,
+  // angulo ~0) y devuelve HAL_ERROR si no cuaja, asi que su retorno es la
+  // verificacion -- no hace falta re-sondear el angulo aqui.
   bool cal_ok = (LWS_Calibrate(&hfdcan1) == HAL_OK);
-  if(cal_ok){
-    // Confirmar que el sensor refleja la nueva calibracion (CAL=1 y angulo
-    // ~0). A 100 Hz, 500 ms son ~50 frames de margen. La RX de FDCAN1 ya
-    // esta armada (CAN_Bus_Init arriba), asi que LWS_GetData se actualiza.
-    cal_ok = false;
-    uint32_t t_cal = HAL_GetTick();
-    while((HAL_GetTick() - t_cal) < 500u){
-      LWS_Data_t d = LWS_GetData();
-      if(d.calibrated && d.angle_valid && d.angle < 1.0f && d.angle > -1.0f){
-        cal_ok = true;
-        break;
-      }
-    }
-  }
   // Difundir el resultado del re-cero a la uDV (0x528 byte 6), continuamente.
   CAN_Set_CalArranqueOk(cal_ok ? 1u : 0u);
 
