@@ -257,12 +257,24 @@ int main(void)
 
   //Rutina de calibracion sensor (solo en arranque, previa al bucle)
   if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
-    LWS_Calibrate(&hfdcan1);
-    for(int i=0; i<20; i++){
-      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
-      Espera_ms(10);
-      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
-      Espera_ms(20);
+    if(LWS_Calibrate(&hfdcan1) == HAL_OK){
+      // Exito confirmado por el sensor (CAL=1, angulo ~0): 20 parpadeos rapidos
+      for(int i=0; i<20; i++){
+        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+        Espera_ms(10);
+        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+        Espera_ms(20);
+      }
+    }else{
+      // El sensor NO confirmo la calibracion: 5 parpadeos lentos. Se sigue
+      // arrancando: con CAL=0 el LWS emite el sentinel 0x7FFF y LWS_Sano()
+      // ya impide homar/operar (con LWS_Seguridad_Activa) hasta recalibrar.
+      for(int i=0; i<5; i++){
+        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+        Espera_ms(300);
+        HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+        Espera_ms(300);
+      }
     }
   }
 
