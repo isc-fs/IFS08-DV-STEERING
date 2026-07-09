@@ -255,23 +255,61 @@ int main(void)
   CAN_Bus_Init(&hfdcan2);
   CAN_Bus_Init(&hfdcan3);
 
-  //Rutina de calibracion sensor (solo en arranque, previa al bucle)
-  if(HAL_GPIO_ReadPin(GPIOB,D3_Pin)==GPIO_PIN_SET){
-    LWS_Calibrate(&hfdcan1);
+  // === Calibracion del LWS en CADA arranque (workflow simplificado) ========
+  // El motor (servo iSV57T en modo posicion/pulsos) referencia su 0 a la
+  // posicion del eje al energizarse: "olvida" el pasado en cada ciclo de
+  // potencia (sin absoluto multivuelta, enable ON por defecto). Por eso NO
+  // hace falta la calibracion de fin de carrera (topes + flash + barrido):
+  // con el volante centrado fisicamente al encender, basta con re-cero del
+  // sensor -- se resetea la config del LWS (CCW=5h) y se fija el nuevo 0
+  // (CCW=3h) por CAN, igual que hacia la vieja rutina de calibracion.
+  // IMPORTANTE: el operario DEBE dejar el volante RECTO antes de encender.
+  // Los limites de angulo quedan en sus valores por defecto (ANGULO_LIMITE_*).
+  bool cal_ok = (LWS_Calibrate(&hfdcan1) == HAL_OK);
+  if(cal_ok){
+    // Confirmar que el sensor refleja la nueva calibracion (CAL=1 y angulo
+    // ~0). A 100 Hz, 500 ms son ~50 frames de margen. La RX de FDCAN1 ya
+    // esta armada (CAN_Bus_Init arriba), asi que LWS_GetData se actualiza.
+    cal_ok = false;
+    uint32_t t_cal = HAL_GetTick();
+    while((HAL_GetTick() - t_cal) < 500u){
+      LWS_Data_t d = LWS_GetData();
+      if(d.calibrated && d.angle_valid && d.angle < 1.0f && d.angle > -1.0f){
+        cal_ok = true;
+        break;
+      }
+    }
+  }
+  if(cal_ok){
+    // Exito confirmado por el sensor: 20 parpadeos rapidos.
     for(int i=0; i<20; i++){
       HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
       Espera_ms(10);
       HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
       Espera_ms(20);
     }
+  }else{
+    // El sensor NO confirmo el cero: 5 parpadeos lentos. Se continua el
+    // arranque igualmente; con LWS_Seguridad_Activa el gate de LWS_Sano()
+    // ya impide homar/operar hasta que el sensor este sano y calibrado.
+    printf("ARRANQUE: el LWS no confirmo el cero -- revisar sensor/bus\n");
+    for(int i=0; i<5; i++){
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      Espera_ms(300);
+      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      Espera_ms(300);
+    }
   }
 
   Stepper_Init();
   HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
 
-  // Cargar la calibracion de fin de carrera (si existe) y derivar los
-  // limites de runtime; sin registro valido quedan los valores por defecto.
-  Cal_Init();
+  // Calibracion de fin de carrera: NO se aplica al arranque (workflow
+  // simplificado, ver arriba). Cal_Init() no se llama, asi que los limites
+  // quedan en los valores por defecto y no dependen de ningun registro en
+  // flash. El modo de fin de carrera sigue disponible bajo demanda por CAN
+  // (0x522) y su estado se sigue difundiendo en 0x529 -- no se retira ningun
+  // canal de comunicacion con la uDV.
 
   // Arrancar el watchdog tras la calibracion (que bloquea >2 s) y antes del
   // bucle: a partir de aqui un cuelgue con el motor energizado fuerza un reset.
