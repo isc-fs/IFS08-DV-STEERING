@@ -57,9 +57,10 @@ uint8_t LWS_ProcessFrame(uint32_t can_id, uint8_t *data, uint8_t len)
     lws_data.angle_valid = (raw_u != 0x7FFF);
     lws_data.angle       = lws_data.angle_valid ? raw_angle * 0.1f : 0.0f;
 
-    // Velocidad (byte 2, int8, resolución 4°/s)
+    // Velocidad (byte 2, SIN signo segun datasheet: 0..1016°/s a 4°/s/bit;
+    // un cast a int8 corrompia las velocidades > 508°/s). 0xFF = invalida.
     lws_data.speed_valid = (data[2] != 0xFF);
-    lws_data.speed       = lws_data.speed_valid ? (int8_t)data[2] * 4.0f : 0.0f;
+    lws_data.speed       = lws_data.speed_valid ? data[2] * 4.0f : 0.0f;
 
     lws_last_rx_ms = HAL_GetTick();
     lws_visto      = 1;
@@ -75,7 +76,36 @@ bool LWS_Fresca(void)
 
 bool LWS_Sano(void)
 {
-    return lws_data.angle_valid && lws_data.calibrated && LWS_Fresca();
+    // ok: el datasheet marca OK=0 como "sensor information invalid" (fallo
+    // interno o sensor sin trim); el sentinel de angulo lo cubre en los
+    // casos de la truth table, pero el bit es el gate de fallo canonico.
+    return lws_data.ok && lws_data.angle_valid && lws_data.calibrated && LWS_Fresca();
+}
+
+bool LWS_Cal_ResetConfirmado(const LWS_Data_t *d)
+{
+    return d->calibrated == 0;
+}
+
+bool LWS_Cal_CeroConfirmado(const LWS_Data_t *d)
+{
+    return d->calibrated == 1 && d->angle_valid &&
+           d->angle <= LWS_CAL_TOL_DEG && d->angle >= -LWS_CAL_TOL_DEG;
+}
+
+// Espera (bloqueante, solo arranque) a que un frame 0x2B0 recibido DESPUES
+// de t_desde cumpla el predicado. Los frames los entrega la ISR de RX de
+// FDCAN1, que debe estar armada (CAN_Bus_Init) antes de llamar aqui.
+static bool lws_espera_confirmacion(bool (*confirmado)(const LWS_Data_t *),
+                                    uint32_t t_desde, uint32_t timeout_ms)
+{
+    while ((HAL_GetTick() - t_desde) < timeout_ms) {
+        if (lws_visto && (int32_t)(lws_last_rx_ms - t_desde) >= 0) {
+            LWS_Data_t d = lws_data;   // copia local: lws_data lo escribe la ISR
+            if (confirmado(&d)) return true;
+        }
+    }
+    return false;
 }
 
 HAL_StatusTypeDef LWS_Calibrate(FDCAN_HandleTypeDef *hfdcan)
@@ -83,20 +113,43 @@ HAL_StatusTypeDef LWS_Calibrate(FDCAN_HandleTypeDef *hfdcan)
     printf("=== Calibracion LWS: pon el volante RECTO ===\r\n");
     lws_espera_ms(2000);
 
+    if (!LWS_Fresca()) {
+        // El sensor emite 0x2B0 a 100 Hz este o no calibrado: si no se ve,
+        // hay un problema de bus/alimentacion y la confirmacion fallara.
+        printf("AVISO: no se reciben frames 0x2B0 del LWS\r\n");
+    }
+
+    // Paso 1 (datasheet): CCW=5h borra la calibracion actual del angulo.
     if (LWS_SendCCW(hfdcan, 0x05) != HAL_OK) {
-        printf("ERROR: CCW=0x05 (reset cal)\r\n");
+        printf("ERROR: no se pudo enviar CCW=0x05 (reset cal)\r\n");
         return HAL_ERROR;
     }
-    printf("1/2: Reset calibracion OK\r\n");
-    lws_espera_ms(200);
+    if (lws_espera_confirmacion(LWS_Cal_ResetConfirmado, HAL_GetTick(),
+                                LWS_CAL_CONFIRM_TIMEOUT_MS)) {
+        printf("1/2: calibracion borrada (CAL=0)\r\n");
+    } else {
+        // Aviso pero se continua: aunque la confirmacion no llegue (p. ej.
+        // RX degradada), el CCW=3h puede seguir surtiendo efecto y la
+        // verificacion final es la que decide el resultado.
+        printf("AVISO: el LWS no confirmo el borrado (CAL sigue=%d)\r\n",
+               (int)lws_data.calibrated);
+    }
 
+    // Paso 2 (datasheet): CCW=3h fija el cero en la posicion actual.
     if (LWS_SendCCW(hfdcan, 0x03) != HAL_OK) {
-        printf("ERROR: CCW=0x03 (set zero)\r\n");
+        printf("ERROR: no se pudo enviar CCW=0x03 (set zero)\r\n");
         return HAL_ERROR;
     }
-    printf("2/2: Cero fijado OK\r\n");
-    printf("=== Calibracion completada ===\r\n");
+    if (!lws_espera_confirmacion(LWS_Cal_CeroConfirmado, HAL_GetTick(),
+                                 LWS_CAL_CONFIRM_TIMEOUT_MS)) {
+        printf("ERROR: el LWS no confirmo el cero (CAL=%d valid=%d ang=%d)\r\n",
+               (int)lws_data.calibrated, (int)lws_data.angle_valid,
+               (int)lws_data.angle);
+        return HAL_ERROR;
+    }
 
+    printf("2/2: cero confirmado por el sensor\r\n");
+    printf("=== Calibracion completada ===\r\n");
     return HAL_OK;
 }
 
