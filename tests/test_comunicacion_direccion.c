@@ -46,15 +46,17 @@ static void test_desired_angle_scaling_negative(void) {
 static void test_driving_dynamics_packing(void) {
     reset();
     CAN_Set_CalArranqueOk(0);   /* byte 6 refleja el flag; por defecto 0 */
+    /* Los tres angulos entran en HARDWARE; el packer los cruza a LOGICO
+     * (Hardware_a_Logico). Con SENTIDO_DIRECCION=-1 el signo se invierte. */
     CAN_Send_DrivingDynamics1(NULL, 12.5f, -8.0f, 3.5f, ESTADO_MOTOR_ON);
 
     TEST_CHECK(fake_can_tx_last.identifier == CAN_ID_DV_DRIVING_DYNAMICS_1);
     TEST_CHECK(fake_can_tx_last.data_length == 8);
     TEST_CHECK(fake_can_tx_last.data[0] == 0);
     TEST_CHECK(fake_can_tx_last.data[1] == 0);
-    TEST_CHECK((int8_t)fake_can_tx_last.data[2] == 25);   /* 12.5 * 2  */
-    TEST_CHECK((int8_t)fake_can_tx_last.data[3] == -16);  /* -8.0 * 2  */
-    TEST_CHECK((int8_t)fake_can_tx_last.data[4] == 7);    /* 3.5 * 2   */
+    TEST_CHECK((int8_t)fake_can_tx_last.data[2] == -25);  /* -(12.5) * 2 */
+    TEST_CHECK((int8_t)fake_can_tx_last.data[3] == 16);   /* -(-8.0) * 2 */
+    TEST_CHECK((int8_t)fake_can_tx_last.data[4] == -7);   /* -(3.5) * 2  */
     TEST_CHECK((int8_t)fake_can_tx_last.data[5] == ESTADO_MOTOR_ON);
     TEST_CHECK(fake_can_tx_last.data[6] == 0);            /* cal arranque no OK */
 }
@@ -103,8 +105,10 @@ static void test_process_incoming_frame_angulo(void) {
     data[2] = (uint8_t)((raw >> 16) & 0xFF);
     data[3] = (uint8_t)((raw >> 24) & 0xFF);
 
+    /* Entrada 0x521 LOGICO -> angulo_deseado en HARDWARE: con SENTIDO=-1 un
+     * +123.45 logico aterriza como -123.45 hardware. */
     CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, data, 4);
-    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 123.45f, 0.01f);
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, -123.45f, 0.01f);
 }
 
 static void test_process_incoming_frame_unknown_id_noop(void) {
@@ -139,25 +143,27 @@ static void test_angulo_short_frame_zero_pads(void) {
     reset();
     uint8_t d1[8] = {10, 0xAA, 0xBB, 0xCC};   // solo byte 0 es del frame actual
     CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d1, 1);
-    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 0.10f, 0.001f);   // raw=10
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, -0.10f, 0.001f);  // raw=10, invertido (SENTIDO=-1)
 
     reset();
     uint8_t d2[8] = {0xFF, 0xFF, 0xAA, 0xBB};   // bytes 2-3 no forman parte del frame (DLC=2)
     CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d2, 2);
-    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 655.35f, 0.01f); // raw=0x0000FFFF=65535
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, -655.35f, 0.01f); // raw=0x0000FFFF=65535, invertido
 
     reset();
     uint8_t d3[8] = {0x00, 0x00, 0x01, 0xCC};
     CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d3, 3);
-    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, 655.36f, 0.01f); // raw=0x00010000=65536
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, -655.36f, 0.01f); // raw=0x00010000=65536, invertido
 }
 
 static void test_dynamics_packing_saturates(void) {
     // Angulos fuera de +-63.5 deg deben saturar a int8, no envolverse de signo.
     reset();
+    // Con SENTIDO=-1 el packer invierte antes de saturar: 70 H -> -70 logico
+    // -> satura a -128 (no envuelve a +116); -90 H -> +90 -> satura a +127.
     CAN_Send_DrivingDynamics1(NULL, 70.0f, -90.0f, 0.0f, ESTADO_MOTOR_ON);
-    TEST_CHECK((int8_t)fake_can_tx_last.data[2] == 127);    // 70 deg -> +127 (no -116)
-    TEST_CHECK((int8_t)fake_can_tx_last.data[3] == -128);   // -90 deg -> -128 (no +76)
+    TEST_CHECK((int8_t)fake_can_tx_last.data[2] == -128);   // -(70) deg -> -128
+    TEST_CHECK((int8_t)fake_can_tx_last.data[3] == 127);    // -(-90) deg -> +127
 }
 
 static void test_command_staleness(void) {
@@ -175,13 +181,52 @@ static void test_command_staleness(void) {
 }
 
 static void test_desired_angle_roundtrip(void) {
+    // CAN_Send_DesiredAngle es un emisor en dominio LOGICO (lo que mandaria una
+    // uDV); la recepcion 0x521 cruza a HARDWARE (Logico_a_Hardware). Por eso el
+    // "ida y vuelta" ya no es identidad: el valor recibido queda invertido por
+    // SENTIDO_DIRECCION. Ejercita el flip de entrada de extremo a extremo.
     float samples[] = {-60.0f, 0.0f, 45.5f, -12.25f, 59.99f};
     for (size_t i = 0; i < sizeof(samples) / sizeof(samples[0]); i++) {
         reset();
         CAN_Send_DesiredAngle(NULL, samples[i]);
         CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, fake_can_tx_last.data, 4);
-        TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, samples[i], 0.01f);
+        TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, SENTIDO_DIRECCION * samples[i], 0.01f);
     }
+}
+
+static void test_sentido_direccion_flip(void) {
+    // Contrato de la inversion mecanica (SENTIDO_DIRECCION): la uDV/pipeline
+    // hablan LOGICO (positivo = derecha) y la direccion invierte en la frontera
+    // CAN. La entrada L->H y la telemetria H->L usan el mismo factor, de modo
+    // que lo que el operador manda es lo que la uDV vuelve a leer.
+
+    // --- Entrada 0x521 (L -> H): +50.00 deg logicos -> SENTIDO*50 hardware ---
+    reset();
+    int32_t raw = 5000;   // +50.00 deg (x100)
+    uint8_t data[8] = { (uint8_t)(raw & 0xFF), (uint8_t)((raw >> 8) & 0xFF),
+                        (uint8_t)((raw >> 16) & 0xFF), (uint8_t)((raw >> 24) & 0xFF) };
+    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, data, 4);
+    TEST_CHECK_NEAR(G_SistemaCAN.angulo_deseado, SENTIDO_DIRECCION * 50.0f, 0.01f);
+
+    // --- Telemetria 0x528 (H -> L): angulo hardware +40 -> SENTIDO*40 logico
+    //     (x0.5 deg/bit -> SENTIDO*80 en el byte) ---
+    reset();
+    CAN_Send_DrivingDynamics1(NULL, 40.0f, 40.0f, 40.0f, ESTADO_MOTOR_ON);
+    int8_t esperado = (int8_t)(SENTIDO_DIRECCION * 80);   /* 40 * 2 */
+    TEST_CHECK((int8_t)fake_can_tx_last.data[2] == esperado);
+    TEST_CHECK((int8_t)fake_can_tx_last.data[3] == esperado);
+    TEST_CHECK((int8_t)fake_can_tx_last.data[4] == esperado);
+
+    // --- Invariante para el operador: manda +30 (L), la direccion lo guarda en
+    //     H, y al reempaquetar el target en 0x528 vuelve a ver +30 (L). El flip
+    //     se cancela: independiente del valor de SENTIDO_DIRECCION. ---
+    reset();
+    int32_t raw2 = 3000;  // +30.00 deg logicos
+    uint8_t d2[8] = { (uint8_t)(raw2 & 0xFF), (uint8_t)((raw2 >> 8) & 0xFF),
+                      (uint8_t)((raw2 >> 16) & 0xFF), (uint8_t)((raw2 >> 24) & 0xFF) };
+    CAN_Process_IncomingFrame(CAN_ID_ANGULO_CMD, d2, 4);
+    CAN_Send_DrivingDynamics1(NULL, 0.0f, G_SistemaCAN.angulo_deseado, 0.0f, ESTADO_MOTOR_ON);
+    TEST_CHECK((int8_t)fake_can_tx_last.data[3] == 60);   /* +30 L de nuevo -> 30*2 */
 }
 
 static void test_cal_cmd_incoming(void) {
@@ -243,6 +288,7 @@ TEST_MAIN_BEGIN()
     TEST_RUN(test_dynamics_packing_saturates);
     TEST_RUN(test_command_staleness);
     TEST_RUN(test_desired_angle_roundtrip);
+    TEST_RUN(test_sentido_direccion_flip);
     TEST_RUN(test_cal_cmd_incoming);
     TEST_RUN(test_cal_status_packing);
 TEST_MAIN_END()

@@ -64,12 +64,16 @@ void CAN_Send_DrivingDynamics1(FDCAN_HandleTypeDef *hfdcan, float steer_actual, 
     FDCAN_TxHeaderTypeDef TxHeader;
     uint8_t data[8] = {0};
 
+    // Los tres angulos llegan en HARDWARE (lws.angle, angulo_deseado,
+    // Angulo_Motor_Centrado); se cruzan a LOGICO aqui, en el unico punto de
+    // empaquetado, para que la uDV/dashboard los vean en el convenio intuitivo
+    // (positivo = derecha). Los tres a la vez -> el tablero queda coherente.
     // bit 16-23: Steering_angle_actual (LWS), signed, escala 0.5 deg/bit
-    data[2] = Empaqueta_Angulo_HalfDeg(steer_actual);
+    data[2] = Empaqueta_Angulo_HalfDeg(Hardware_a_Logico(steer_actual));
     // bit 24-31: Steering_angle_target, signed, escala 0.5 deg/bit
-    data[3] = Empaqueta_Angulo_HalfDeg(steer_target);
+    data[3] = Empaqueta_Angulo_HalfDeg(Hardware_a_Logico(steer_target));
     // bit 32-39: Steering_angle_motor (stepper), signed, escala 0.5 deg/bit
-    data[4] = Empaqueta_Angulo_HalfDeg(steer_motor);
+    data[4] = Empaqueta_Angulo_HalfDeg(Hardware_a_Logico(steer_motor));
     // bit 40-47: Estado motor, signed: ESTADO_MOTOR_OFF/ON/EMERGENCIA
     data[5] = (uint8_t)estado_motor;
     // bit 48-55: calibracion de arranque OK (re-cero del LWS confirmado)
@@ -125,8 +129,11 @@ void CAN_Process_IncomingFrame(uint32_t identifier, uint8_t *data, uint8_t len) 
             // Recomponemos el int32_t (cast a uint32_t antes de desplazar para
             // evitar UB por desbordamiento de shift sobre int con signo).
             int32_t raw = (int32_t)(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
-            // Devolvemos los decimales
-            G_SistemaCAN.angulo_deseado = (float)raw / 100.0f;
+            // Devolvemos los decimales y cruzamos de LOGICO (uDV) a HARDWARE:
+            // a partir de aqui angulo_deseado es un valor del dominio H, asi
+            // que Ir_a_Grados mueve el motor en el sentido fisico correcto sin
+            // tocar Ir_a_Grados ni el bucle interno (ver SENTIDO_DIRECCION).
+            G_SistemaCAN.angulo_deseado = Logico_a_Hardware((float)raw / 100.0f);
             cmd_last_rx_ms = HAL_GetTick();
             cmd_visto      = 1;
             break;

@@ -40,6 +40,33 @@
 // tolerar jitter y hasta 2 frames perdidos sin cortar en falso.
 #define CMD_TIMEOUT_MS                 600u
 
+// --- Sentido de la direccion (correccion de la inversion mecanica) ---
+// El motor acciona la direccion a traves de un engranaje que invierte el
+// sentido de giro: un angulo LOGICO (intuitivo) positivo = derecha, mandado
+// tal cual, haria girar la rueda a la IZQUIERDA. Toda la pipeline (uDV,
+// control, telemetria) habla el convenio LOGICO/intuitivo (positivo =
+// derecha; verificado sign-transparent en la uDV y en el pipeline). La
+// direccion es el UNICO nodo que conoce la inversion fisica y la corrige
+// aqui, en la frontera CAN; nadie mas compensa.
+//
+//   Dominio LOGICO (L)   : comando 0x521 de la uDV, telemetria 0x528 (lo que
+//                          ve el operador/dashboard). Positivo = derecha.
+//   Dominio HARDWARE (H) : angulo_deseado interno, motor, LWS, homing,
+//                          offset, divergencia, limites.  H = SENTIDO * L.
+//
+// +1 = motor cableado de forma que el comando ya gira intuitivamente.
+// -1 = el hardware gira al reves; la direccion lo invierte. (coche actual,
+//      verificado en banco: comando +derecha -> rueda a la izquierda)
+#define SENTIDO_DIRECCION (-1)
+
+// Conversion entre el dominio LOGICO (intuitivo, el de la uDV/pipeline) y el
+// dominio HARDWARE (el del motor/LWS internos). Son involutivas: aplicarlas
+// dos veces devuelve el valor original. Se usan SOLO en la frontera CAN
+// (recepcion de 0x521 y empaquetado de 0x528); el bucle interno (homing,
+// divergencia, limites) NO se toca y permanece integramente en H.
+static inline float Logico_a_Hardware(float logico)   { return SENTIDO_DIRECCION * logico; }
+static inline float Hardware_a_Logico(float hardware) { return SENTIDO_DIRECCION * hardware; }
+
 typedef struct {
     uint8_t  motor_start;
     float    angulo_deseado;   // Lo guardamos como float para usarlo fácil en el código
