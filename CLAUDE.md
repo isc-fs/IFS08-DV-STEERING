@@ -25,6 +25,15 @@ The output is `build/Debug/DIRECION.elf`. Flash with STM32CubeProgrammer or an S
 
 Motion correctness (does the stepper actually reach the commanded angle, does homing converge) can only be validated on the bench with the real hardware. The pure-logic pieces (CAN packing/parsing, LWS frame parsing, angle-limit and divergence safety checks, the acceleration algorithm) have a native host test suite — see [Testing](#testing).
 
+### Regenerating from CubeMX (`DIRECION.ioc`)
+
+Regeneration is safe for pin/peripheral config — `USER CODE` blocks survive — but **it silently reverts two hand-fixes in `main.c` that live in generated regions**. After every regeneration, check `git diff Core/Src/main.c` and restore:
+
+- `hfdcan2.Init.MessageRAMOffset = 387;` and `hfdcan3.Init.MessageRAMOffset = 646;` — CubeMX rewrites both to `0`. The three FDCAN instances share one Message RAM, so leaving them at `0` overlaps their sections onto FDCAN1's and corrupts the Tx/Rx buffers. These offsets are **not** representable in the `.ioc`, which is why codegen keeps dropping them.
+- The comment above `hfdcan1.Init.AutoRetransmission = DISABLE` explaining why retransmission is off (the setting itself is in the `.ioc` and survives; only the explanation is deleted).
+
+Regeneration also rewrites `.mxproject`, `Drivers/` and `Middlewares/` with `\` path separators and CRLF line endings — pure churn, revert it (`git checkout -- .mxproject Drivers/ Middlewares/`).
+
 ## Testing
 
 `tests/` is a **separate, host-native** CMake project (not part of the ARM firmware build) that compiles the actual production `.c` files against a minimal fake HAL (`tests/fakes/`) instead of the real STM32 HAL, so the safety-critical logic can run and be asserted on without hardware.
