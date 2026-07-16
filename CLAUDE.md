@@ -27,12 +27,16 @@ Motion correctness (does the stepper actually reach the commanded angle, does ho
 
 ### Regenerating from CubeMX (`DIRECION.ioc`)
 
-Regeneration is safe for pin/peripheral config — `USER CODE` blocks survive — but **it silently reverts two hand-fixes in `main.c` that live in generated regions**. After every regeneration, check `git diff Core/Src/main.c` and restore:
+Regeneration should leave `Core/Src/main.c` and `Core/Inc/main.h` with a **clean `git diff`**. If it doesn't, something below has been undone — check rather than accept the diff.
 
-- `hfdcan2.Init.MessageRAMOffset = 387;` and `hfdcan3.Init.MessageRAMOffset = 646;` — CubeMX rewrites both to `0`. The three FDCAN instances share one Message RAM, so leaving them at `0` overlaps their sections onto FDCAN1's and corrupts the Tx/Rx buffers. These offsets are **not** representable in the `.ioc`, which is why codegen keeps dropping them.
-- The comment above `hfdcan1.Init.AutoRetransmission = DISABLE` explaining why retransmission is off (the setting itself is in the `.ioc` and survives; only the explanation is deleted).
+Nothing that matters may live between the generated assignments: CubeMX deletes it every time. Anything worth keeping goes in a `USER CODE` block or in the `.ioc`. Two cases already bit us and are now pinned down:
 
-Regeneration also rewrites `.mxproject`, `Drivers/` and `Middlewares/` with `\` path separators and CRLF line endings — pure churn, revert it (`git checkout -- .mxproject Drivers/ Middlewares/`).
+- **`FDCAN2/FDCAN3.MessageRAMOffset` (387 / 646) are set in the `.ioc`**, both as a key and in that instance's `IPParameters` list — CubeMX only emits parameters named in `IPParameters`. They were previously hand-edits in generated code and got silently reset to `0` on every regeneration. That matters: the three FDCAN instances share one Message RAM, so `0` overlaps FDCAN2/FDCAN3's sections onto FDCAN1's — the LWS + uDV bus — and corrupts the Tx/Rx buffers. **Do not "clean up" these `.ioc` keys.**
+- The rationale for `AutoRetransmission = DISABLE` lives in `USER CODE BEGIN FDCAN1_Init 1`, and the `BTN` pull-up rationale in `USER CODE BEGIN MX_GPIO_Init_2`, for the same reason.
+
+Note `USER CODE BEGIN FDCAN<n>_Init 1` sits *before* the generated assignments (so code there is overwritten — comments only), and `..._Init 2` sits *after* `HAL_FDCAN_Init()` (too late to change `Init` fields).
+
+Regeneration does rewrite `.mxproject`, `Drivers/` and `Middlewares/` with `\` path separators and CRLF line endings — pure churn, revert it (`git checkout -- .mxproject Drivers/ Middlewares/`).
 
 ## Testing
 

@@ -648,16 +648,19 @@ static void MX_FDCAN1_Init(void)
   /* USER CODE END FDCAN1_Init 0 */
 
   /* USER CODE BEGIN FDCAN1_Init 1 */
-
+  /* Sobre AutoRetransmission = DISABLE (abajo, valor generado desde el .ioc):
+   * TX single-shot. 0x528/0x529 son telemetria periodica, asi que una trama
+   * perdida la sustituye la siguiente (<=10 ms). Con retransmision ON, una
+   * trama sin ACK (peer ausente al arranque / fallo de bus) se reintenta para
+   * siempre, llena la TX FIFO de 32 slots (observado: PSR error-passive, TXFQS
+   * TFQF=1) y a partir de ahi se descarta toda trama nueva. Igual que
+   * FDCAN2/FDCAN3 y que el peer de la uDV.
+   * Este comentario vive aqui, en USER CODE, porque CubeMX borra lo que se
+   * escriba entre las asignaciones generadas. */
   /* USER CODE END FDCAN1_Init 1 */
   hfdcan1.Instance = FDCAN1;
   hfdcan1.Init.FrameFormat = FDCAN_FRAME_CLASSIC;
   hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
-  /* Single-shot TX (no auto-retransmission): 0x528/0x529 are periodic telemetry,
-   * so a lost frame is superseded by the next one (<=10 ms). With retransmission
-   * ON, a frame that gets no ACK (peer absent at boot / bus fault) is retried
-   * forever, jams the 32-slot TX FIFO full (observed: PSR error-passive, TXFQS
-   * TFQF=1), and every new frame is dropped. Matches FDCAN2/FDCAN3 and uDV's peer. */
   hfdcan1.Init.AutoRetransmission = DISABLE;
   hfdcan1.Init.TransmitPause = DISABLE;
   hfdcan1.Init.ProtocolException = DISABLE;
@@ -1070,10 +1073,14 @@ static void MX_GPIO_Init(void)
   /*Configure GPIO pin : BTN_Pin */
   GPIO_InitStruct.Pin = BTN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLUP;   // SW1 cortocircuita el pin a GND: activo en bajo
+  GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(BTN_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
+  // BTN (PB8): el pull-up de arriba (generado desde el .ioc) es obligatorio --
+  // SW1 cortocircuita el pin contra GND sin resistencia serie, asi que el boton
+  // es activo en bajo y el pin NUNCA debe configurarse como salida.
+  //
   // El nivel que CubeMX deja arriba es "pin a 0", que NO equivale a "motor sin
   // potencia": eso depende del cableado del rele (ver RELE_CORTA_AL_ENERGIZAR).
   // Asegurar el corte en cuanto el pin ya es una salida.
