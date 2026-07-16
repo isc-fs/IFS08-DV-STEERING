@@ -18,9 +18,9 @@
 
 /* Alimentacion del driver del motor --------------------------------------
  * La placa PCB_DV_DIR no lleva ninguna linea ENABLE hasta el driver: lo unico
- * que da o quita potencia al motor es el rele K1 (TE RTE24012F), cuya bobina
- * conmuta PB6 (RELE_DRIVER) a traves del MOSFET Q1. PB6 alto -> bobina
- * energizada. El viejo D6 (PB9) NO esta conectado a nada en esta placa.
+ * que da o quita potencia al motor es el rele K1 (TE RTE24012, 2 form C, bobina
+ * 12V/360R), cuya bobina conmuta PB6 (RELE_DRIVER) a traves del MOSFET Q1. PB6
+ * alto -> bobina energizada. El viejo D6 (PB9) NO esta conectado a esta placa.
  *
  * POLARIDAD (medida en banco, no deducida): con la placa sin alimentar hay
  * continuidad J2+ <-> J3+, o sea que Relay_Out esta en los contactos NC
