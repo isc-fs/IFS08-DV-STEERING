@@ -22,14 +22,21 @@
  * conmuta PB6 (RELE_DRIVER) a traves del MOSFET Q1. PB6 alto -> bobina
  * energizada. El viejo D6 (PB9) NO esta conectado a nada en esta placa.
  *
- * ATENCION -- COMPROBAR EN BANCO ANTES DE PISTA:
- * En el esquematico Relay_Out cuelga de los contactos 12/22 del rele, que en
- * la numeracion IEC de la serie RT son los NORMALMENTE CERRADOS (los NO,
- * 14/24, quedan al aire). Con ese cableado energizar la bobina CORTA la
- * potencia, o sea que el nivel de PB6 va INVERTIDO respecto al viejo D6.
- * Si al medirlo resulta que Relay_Out esta en los NO, poner esta macro a 0.
- * Un valor equivocado deja el motor ALIMENTADO cuando el firmware cree que lo
- * ha cortado -- incluido el camino de corte absoluto. */
+ * POLARIDAD (medida en banco, no deducida): con la placa sin alimentar hay
+ * continuidad J2+ <-> J3+, o sea que Relay_Out esta en los contactos NC
+ * (12/22; los NO, 14/24, quedan al aire). Energizar la bobina CORTA la
+ * potencia, asi que el nivel de PB6 va INVERTIDO respecto al viejo D6: de ahi
+ * el 1 de abajo. Si algun dia se recablea Relay_Out a los NO, poner a 0.
+ * Repetir la medida de continuidad tras cualquier cambio de la placa: un valor
+ * equivocado deja el motor ALIMENTADO cuando el firmware cree que lo ha
+ * cortado, incluido el camino de corte absoluto.
+ *
+ * CONSECUENCIA (confirmada por esa medida, no es hipotetica): en reposo el
+ * motor esta ALIMENTADO. El corte solo existe mientras el firmware este vivo
+ * sujetando PB6 en alto. Cualquier reset, cuelgue o perdida del 3V3 devuelve
+ * el rele a reposo y REALIMENTA el motor. Por eso
+ * Apagar_Y_Parpadear_Para_Siempre() refresca el IWDG a proposito: si dejara
+ * morir el watchdog, el reset resucitaria la potencia que acaba de cortar. */
 #define RELE_CORTA_AL_ENERGIZAR 1
 
 // Da (on=true) o corta (on=false) la potencia del driver via el rele K1.

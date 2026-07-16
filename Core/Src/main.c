@@ -164,14 +164,17 @@ static void Stub_Aviso_Emergencia(const char *motivo){
 // Corte absoluto: para el motor (potencia + generacion de pulsos STEP), avisa a
 // uDV por CAN y parpadea el LED de estado para siempre (requiere reset fisico).
 // No retorna. Espera activa sin HAL_Delay: temporiza el parpadeo/TX por HAL_GetTick.
-// Ojo: el corte solo se mantiene mientras el firmware siga vivo sujetando el
-// pin del rele -- un reset devuelve el rele a su estado de reposo.
+// Ojo: el rele deja el motor alimentado en reposo (ver RELE_CORTA_AL_ENERGIZAR),
+// asi que el corte solo se mantiene mientras este firmware siga vivo sujetando
+// PB6 en alto. Un reset devuelve el rele a reposo y realimenta el motor.
 void Apagar_Y_Parpadear_Para_Siempre(){
   Stepper_Stop();                                   // cesa la ISR de TIM3: no mas pulsos STEP
   Driver_Power(false);
   arrancado = false;
   uint32_t t_blink = HAL_GetTick();
   while(1){
+    // NO quitar: sin este refresco el IWDG resetearia el MCU, el rele volveria a
+    // reposo y el motor se REALIMENTARIA. Aqui seguir vivo ES el corte.
     IWDG_Refresh();                       // halt intencional: seguimos vivos y refrescamos
     uint32_t now = HAL_GetTick();
     if(now - t_blink >= 100u){

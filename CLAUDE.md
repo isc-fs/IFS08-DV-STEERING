@@ -78,7 +78,7 @@ The MCU is **not** on the steering board. It sits on the MAIN_LITE module, which
 |---|---|---|---|
 | PB4 | `STEP` (TIM3_CH1) | `RTDS` *(stale label)* | J7 pin 1 → stepper driver |
 | PB5 | `DIR` | `START_FIL` *(stale label)* | J7 pin 2 → stepper driver |
-| PB6 | `RELE_DRIVER` | `Gate_input` | Q1 gate → K1 relay coil → switches motor power (J2 → J3) |
+| PB6 | `RELE_DRIVER` | `Gate_input` | Q1 gate → K1 relay coil → switches motor power (J2 → J3). **Rest state = motor powered** (measured); driving PB6 high energises the coil and cuts. |
 | PB7 | `LED_STATUS` | `led_status` | LED U5 (only MCU-driven LED on the board) |
 | PB8 | `BTN` | `btn_control` | SW1 tactile switch to GND — **input, active low**; currently unused by the firmware |
 | PB9 | `NC_PB9` | `GPIO6` | **Not connected** — dangling on the steering board; do not use |
@@ -89,7 +89,7 @@ Other lines: FDCAN1 (PD0/PD1) is the only CAN bus routed to the board (J4/J6, vi
 
 1. **Startup**: initialise HAL, clocks, peripherals, USB CDC, all three FDCAN buses, then re-zero the LWS on every boot (`LWS_Calibrate`, unconditional — there is no button gate). The wheel must be physically straight at power-on.
 2. **`Arranque()`**: homing routine — powers the motor (`Driver_Power(true)`), moves to the angle that cancels the current LWS reading, waits up to 4 s (4000 × 1 ms polling) for the stepper to reach centre. Sets the software `offset` so that "0 degrees" maps to the physical centre. On failure it calls `Apagar_Y_Parpadear_Para_Siempre()`.
-3. **`Apagar_Y_Parpadear_Para_Siempre()`**: the single absolute-cutoff path — cuts motor power (`Driver_Power(false)`), then loops forever toggling the status LED and broadcasting `0x528` with `ESTADO_MOTOR_EMERGENCIA` every 100 ms. Never returns; requires a physical reset. All fault paths (emergency angle, motor/LWS divergence, failed homing, exhausted recentering) funnel through this instead of duplicating the blink loop. The cut holds only while the firmware stays alive holding the relay pin — a reset returns the relay to its rest state.
+3. **`Apagar_Y_Parpadear_Para_Siempre()`**: the single absolute-cutoff path — cuts motor power (`Driver_Power(false)`), then loops forever toggling the status LED and broadcasting `0x528` with `ESTADO_MOTOR_EMERGENCIA` every 100 ms. Never returns; requires a physical reset. All fault paths (emergency angle, motor/LWS divergence, failed homing, exhausted recentering) funnel through this instead of duplicating the blink loop. **The cut exists only while this loop keeps running**: the relay's rest state is motor-powered, so it is the firmware actively holding PB6 high that cuts. This is why the loop refreshes the IWDG on purpose — letting the watchdog fire would reset the MCU, drop the relay, and re-power the motor it just cut. Don't "tidy away" that refresh.
 4. **Main loop**:
    - Flush CDC log buffer.
    - Consume any pending `0x522` calibration command (start only accepted from `DIR_INACTIVO` with `motor_start` off). While calibration mode is active, `Cal_Tick()` owns the driver/motion and the normal supervision below does not run (the wheel must be able to exceed the limits while hunting the stops); `0x528` reports `ESTADO_MOTOR_CALIBRANDO` and `0x529` broadcasts phase/error/results at 20 Hz.
@@ -114,7 +114,7 @@ Other lines: FDCAN1 (PD0/PD1) is the only CAN bus routed to the board (J4/J6, vi
 | `ANGULO_LIMITE_EMERGENCIA` | `direccion_control.h` | Hard limit; motor is cut and firmware halts if exceeded (70°). Default only, see above. |
 | `CAL_SEMIRRANGO_MIN/MAX`, `CAL_CENTRO_MAX` | `calibracion.h` | Plausibility band for a captured end-stop calibration; set to the real steering geometry once known. |
 | `CAL_MARGEN_MOTOR/RECENTRADO/EMERGENCIA` | `calibracion.h` | Margins subtracted from the measured usable half-range to derive the three runtime limits. |
-| `RELE_CORTA_AL_ENERGIZAR` | `direccion_control.h` | Polarity of the K1 motor-power relay. `1` = energising the coil **cuts** power (schematic hangs `Relay_Out` on contacts 12/22, the NC pair under IEC numbering). **Unverified on hardware** — if wrong, the motor stays live when the firmware believes it cut power, including on the absolute-cutoff path. Confirm on the bench before track use. |
+| `RELE_CORTA_AL_ENERGIZAR` | `direccion_control.h` | Polarity of the K1 motor-power relay. `1` = energising the coil **cuts** power. **Measured, not inferred**: with the board unpowered there is continuity J2+ ↔ J3+, so `Relay_Out` sits on the NC contacts (12/22; the NO pair 14/24 is unconnected). Re-measure after any board change — a wrong value leaves the motor live while the firmware believes it cut power, including on the absolute-cutoff path. |
 | `DIVERGENCIA_ANGULO_MAX` | `direccion_control.h` | Max tolerated gap (°) between motor-believed angle and LWS reading before suspecting step loss (8°); tune on the bench. |
 | `DIVERGENCIA_TIEMPO_MS` | `direccion_control.h` | How long the divergence must persist before it's treated as a fault (1500 ms) — covers the accel/decel ramp. |
 
