@@ -93,16 +93,16 @@ void Error_Handler(void);
 #define STEP_GPIO_Port GPIOB
 #define DIR_Pin GPIO_PIN_5
 #define DIR_GPIO_Port GPIOB
-#define D3_Pin GPIO_PIN_6
-#define D3_GPIO_Port GPIOB
-#define D5_Pin GPIO_PIN_8
-#define D5_GPIO_Port GPIOB
-#define D6_Pin GPIO_PIN_9
-#define D6_GPIO_Port GPIOB
+#define RELE_DRIVER_Pin GPIO_PIN_6
+#define RELE_DRIVER_GPIO_Port GPIOB
+#define LED_STATUS_Pin GPIO_PIN_7
+#define LED_STATUS_GPIO_Port GPIOB
+#define BTN_Pin GPIO_PIN_8
+#define BTN_GPIO_Port GPIOB
+#define NC_PB9_Pin GPIO_PIN_9
+#define NC_PB9_GPIO_Port GPIOB
 
 /* USER CODE BEGIN Private defines */
-#define D4_Pin GPIO_PIN_7
-#define D4_GPIO_Port GPIOB
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

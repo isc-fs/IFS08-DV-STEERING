@@ -12,11 +12,15 @@
 #define GPIOB ((GPIO_TypeDef *)1)
 #define GPIOD ((GPIO_TypeDef *)2)
 
-#define D3_Pin  1u
-#define D4_Pin  2u
-#define D5_Pin  3u
-#define D6_Pin  4u
-#define DIR_Pin 5u
+#define RELE_DRIVER_Pin       1u
+#define RELE_DRIVER_GPIO_Port GPIOB
+#define LED_STATUS_Pin        2u
+#define LED_STATUS_GPIO_Port  GPIOB
+#define BTN_Pin               3u
+#define BTN_GPIO_Port         GPIOB
+#define NC_PB9_Pin            4u
+#define NC_PB9_GPIO_Port      GPIOB
+#define DIR_Pin               5u
 
 extern TIM_HandleTypeDef htim3;
 

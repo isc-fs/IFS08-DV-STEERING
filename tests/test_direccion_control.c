@@ -69,7 +69,12 @@ static void test_ckear_angulo_max_triggers_above_emergencia(void) {
     reset_state();
     set_lws(75.0f, 1);
     TEST_CHECK(ckear_angulo_max() == true);
-    TEST_CHECK(Fake_GPIO_ReadLast(GPIOB, D6_Pin) == GPIO_PIN_RESET);
+    /* Nivel de corte del rele, que depende del cableado (RELE_CORTA_AL_ENERGIZAR). */
+#if RELE_CORTA_AL_ENERGIZAR
+    TEST_CHECK(Fake_GPIO_ReadLast(GPIOB, RELE_DRIVER_Pin) == GPIO_PIN_SET);
+#else
+    TEST_CHECK(Fake_GPIO_ReadLast(GPIOB, RELE_DRIVER_Pin) == GPIO_PIN_RESET);
+#endif
 }
 
 static void test_ckear_angulo_max_false_within_limit(void) {
