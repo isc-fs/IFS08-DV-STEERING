@@ -16,6 +16,27 @@
 #define DIVERGENCIA_ANGULO_MAX 8.0f                          //Tolerancia motor vs LWS antes de sospechar perdida de pasos (ajustar en banco)
 #define DIVERGENCIA_TIEMPO_MS 1500                            //Margen antes de declarar fallo: cubre la rampa de aceleracion/frenado
 
+/* Alimentacion del driver del motor --------------------------------------
+ * La placa PCB_DV_DIR no lleva ninguna linea ENABLE hasta el driver: lo unico
+ * que da o quita potencia al motor es el rele K1 (TE RTE24012F), cuya bobina
+ * conmuta PB6 (RELE_DRIVER) a traves del MOSFET Q1. PB6 alto -> bobina
+ * energizada. El viejo D6 (PB9) NO esta conectado a nada en esta placa.
+ *
+ * ATENCION -- COMPROBAR EN BANCO ANTES DE PISTA:
+ * En el esquematico Relay_Out cuelga de los contactos 12/22 del rele, que en
+ * la numeracion IEC de la serie RT son los NORMALMENTE CERRADOS (los NO,
+ * 14/24, quedan al aire). Con ese cableado energizar la bobina CORTA la
+ * potencia, o sea que el nivel de PB6 va INVERTIDO respecto al viejo D6.
+ * Si al medirlo resulta que Relay_Out esta en los NO, poner esta macro a 0.
+ * Un valor equivocado deja el motor ALIMENTADO cuando el firmware cree que lo
+ * ha cortado -- incluido el camino de corte absoluto. */
+#define RELE_CORTA_AL_ENERGIZAR 1
+
+// Da (on=true) o corta (on=false) la potencia del driver via el rele K1.
+// Unico punto que traduce la intencion a un nivel de pin: ningun otro sitio
+// debe escribir RELE_DRIVER_Pin directamente.
+void Driver_Power(bool on);
+
 extern float offset;    // Offset de calibracion: "0 grados" logico = posicion fisica centrada
 extern bool  arrancado; // true tras completar Arranque(); gatea el chequeo de divergencia
 

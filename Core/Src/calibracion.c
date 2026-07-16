@@ -59,7 +59,7 @@ static bool angulo_mantenido(uint32_t now, float abs_min, float abs_max,
 
 static void motor_off(void) {
   Stepper_Stop();
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+  Driver_Power(false);
   arrancado = false;
 }
 
@@ -202,7 +202,7 @@ void Cal_Tick(uint32_t now) {
        * nuevo limite blando, y el homing no podria alcanzarlo. */
       if (angulo_mantenido(now, 0.0f, CAL_CENTRO_VOLVER,
                            0, CAL_CENTRO_VOLVER_MS, &capturado)) {
-        HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+        Driver_Power(true);
         Stepper_ResetPos();
         offset = 0.0f;
         t_fase = now;

@@ -119,7 +119,10 @@ static void Espera_ms(uint32_t ms){
  * El bucle de control es no bloqueante, asi que basta con refrescar una vez por
  * iteracion; el margen de 2 s cubre holgadamente la peor iteracion y la
  * tolerancia del LSI. Un cuelgue con el motor energizado fuerza un reset; al
- * arrancar tras el reset D6 queda en bajo y motor_start=0.
+ * arrancar tras el reset motor_start=0 y MX_GPIO_Init corta la potencia
+ * (Driver_Power(false)) en cuanto PB6 pasa a ser salida. Ojo: entre el reset y
+ * esa llamada el pin queda en alta impedancia, y con el rele cableado a sus
+ * contactos NC eso significa motor ALIMENTADO durante ese arranque.
  * TODO: migrar a IWDG1 nativo de CubeMX (.ioc) en un cambio posterior. */
 static void IWDG_Start(void){
   // Orden canonico ST (RM0468/HAL_IWDG_Init): arrancar PRIMERO para habilitar la
@@ -149,21 +152,23 @@ static void Stub_Aviso_Emergencia(const char *motivo){
     t_aviso = now;
     printf("STUB: emergencia '%s' SUPRIMIDA (BENCH_STUB_EMERGENCIA=1)\n", motivo);
   }
-  // ckear_angulo_max() corta D6 como efecto lateral antes de devolver true;
-  // con la emergencia stubbeada el driver debe seguir habilitado.
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);
+  // ckear_angulo_max() corta la potencia como efecto lateral antes de devolver
+  // true; con la emergencia stubbeada el driver debe seguir alimentado.
+  Driver_Power(true);
 }
 #define FALLO_EMERGENCIA(motivo) Stub_Aviso_Emergencia(motivo)
 #else
 #define FALLO_EMERGENCIA(motivo) do { printf("%s, apagando motor\n", motivo); Apagar_Y_Parpadear_Para_Siempre(); } while(0)
 #endif
 
-// Corte absoluto: para el motor (driver + generacion de pulsos STEP), avisa a
-// uDV por CAN y parpadea D5 para siempre (requiere reset fisico). No retorna.
-// Espera activa sin HAL_Delay: temporiza el parpadeo/TX por HAL_GetTick.
+// Corte absoluto: para el motor (potencia + generacion de pulsos STEP), avisa a
+// uDV por CAN y parpadea el LED de estado para siempre (requiere reset fisico).
+// No retorna. Espera activa sin HAL_Delay: temporiza el parpadeo/TX por HAL_GetTick.
+// Ojo: el corte solo se mantiene mientras el firmware siga vivo sujetando el
+// pin del rele -- un reset devuelve el rele a su estado de reposo.
 void Apagar_Y_Parpadear_Para_Siempre(){
   Stepper_Stop();                                   // cesa la ISR de TIM3: no mas pulsos STEP
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+  Driver_Power(false);
   arrancado = false;
   uint32_t t_blink = HAL_GetTick();
   while(1){
@@ -171,7 +176,7 @@ void Apagar_Y_Parpadear_Para_Siempre(){
     uint32_t now = HAL_GetTick();
     if(now - t_blink >= 100u){
       t_blink = now;
-      HAL_GPIO_TogglePin(GPIOB, D5_Pin);
+      HAL_GPIO_TogglePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin);
       LWS_Data_t lws = LWS_GetData();
       CAN_Send_DrivingDynamics1(&hfdcan1, lws.angle, G_SistemaCAN.angulo_deseado, Angulo_Motor_Centrado(), ESTADO_MOTOR_EMERGENCIA);
     }
@@ -275,9 +280,9 @@ int main(void)
   if(cal_ok){
     // Exito confirmado por el sensor: 20 parpadeos rapidos.
     for(int i=0; i<20; i++){
-      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_SET);
       Espera_ms(10);
-      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_RESET);
       Espera_ms(20);
     }
   }else{
@@ -286,15 +291,15 @@ int main(void)
     // ya impide homar/operar hasta que el sensor este sano y calibrado.
     printf("ARRANQUE: el LWS no confirmo el cero -- revisar sensor/bus\n");
     for(int i=0; i<5; i++){
-      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_SET);
       Espera_ms(300);
-      HAL_GPIO_WritePin(GPIOB, D5_Pin, GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, GPIO_PIN_RESET);
       Espera_ms(300);
     }
   }
 
   Stepper_Init();
-  HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+  Driver_Power(false);
 
   // Calibracion de fin de carrera: NO se aplica al arranque (workflow
   // simplificado, ver arriba). Cal_Init() no se llama, asi que los limites
@@ -357,7 +362,7 @@ int main(void)
         arrancado=false;
         estado = DIR_INACTIVO;
       }
-      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+      Driver_Power(false);
     }else{
       switch(estado){
         case DIR_INACTIVO:
@@ -369,14 +374,14 @@ int main(void)
             if(lws.angle > angulo_limite_motor || lws.angle < -angulo_limite_motor){
               FALLO_EMERGENCIA("Arranque abortado: volante fuera del limite");
             }
-            HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_SET);   // habilitar driver
+            Driver_Power(true);                                // dar potencia al driver (rele K1)
             Stepper_ResetPos();                                // referencia de homing limpia
             offset = 0.0f;
             homing_grados = -lws.angle;
             t_estado = now;
             estado = DIR_SETTLE;
           }else{
-            HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+            Driver_Power(false);
           }
           break;
 
@@ -450,7 +455,10 @@ int main(void)
       }
     }
 
-    HAL_GPIO_WritePin(D4_GPIO_Port, D4_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    // Unico LED gobernable por el MCU en la placa (U5). Fuera del bucle lo usan
+    // el parpadeo de resultado del re-cero del LWS y el del corte absoluto; no
+    // se solapan con este porque ninguno de los dos vuelve al bucle.
+    HAL_GPIO_WritePin(LED_STATUS_GPIO_Port, LED_STATUS_Pin, Stepper_Moviendose() ? GPIO_PIN_SET : GPIO_PIN_RESET);
 
     // Enviar 0x528 (DrivingDynamics1) a la uDV a 100 Hz (10 ms). El LWS emite
     // 0x2B0 a 100 Hz y la uDV publica steering_angle a 100 Hz, asi que enviar a
@@ -1002,8 +1010,8 @@ static void MX_GPIO_Init(void)
   HAL_GPIO_WritePin(NRF24_CE_GPIO_Port, NRF24_CE_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
-  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|GPIO_PIN_7|D5_Pin
-                          |D6_Pin, GPIO_PIN_RESET);
+  HAL_GPIO_WritePin(GPIOB, NRF24_CS_Pin|DIR_Pin|RELE_DRIVER_Pin|LED_STATUS_Pin
+                          |NC_PB9_Pin, GPIO_PIN_RESET);
 
   /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(GPIOD, OK_STATUS_Pin|ERR_STATUS_Pin, GPIO_PIN_RESET);
@@ -1029,10 +1037,10 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(NRF24_CE_GPIO_Port, &GPIO_InitStruct);
 
-  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin PB7 D5_Pin
-                           D6_Pin */
-  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|GPIO_PIN_7|D5_Pin
-                          |D6_Pin;
+  /*Configure GPIO pins : NRF24_CS_Pin DIR_Pin RELE_DRIVER_Pin LED_STATUS_Pin
+                           NC_PB9_Pin */
+  GPIO_InitStruct.Pin = NRF24_CS_Pin|DIR_Pin|RELE_DRIVER_Pin|LED_STATUS_Pin
+                          |NC_PB9_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
@@ -1059,14 +1067,17 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Alternate = GPIO_AF4_USART10;
   HAL_GPIO_Init(GPIOG, &GPIO_InitStruct);
 
-  /*Configure GPIO pin : D3_Pin */
-  GPIO_InitStruct.Pin = D3_Pin;
+  /*Configure GPIO pin : BTN_Pin */
+  GPIO_InitStruct.Pin = BTN_Pin;
   GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLDOWN;   // activo en alto: un pin flotante lee bajo y NO recalibra el LWS
-  HAL_GPIO_Init(D3_GPIO_Port, &GPIO_InitStruct);
+  GPIO_InitStruct.Pull = GPIO_PULLUP;   // SW1 cortocircuita el pin a GND: activo en bajo
+  HAL_GPIO_Init(BTN_GPIO_Port, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
-
+  // El nivel que CubeMX deja arriba es "pin a 0", que NO equivale a "motor sin
+  // potencia": eso depende del cableado del rele (ver RELE_CORTA_AL_ENERGIZAR).
+  // Asegurar el corte en cuanto el pin ya es una salida.
+  Driver_Power(false);
   /* USER CODE END MX_GPIO_Init_2 */
 }
 

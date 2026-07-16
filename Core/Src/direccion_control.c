@@ -11,6 +11,15 @@ float angulo_limite_motor      = ANGULO_LIMITE_MOTOR;
 float angulo_limite_recentrado = ANGULO_LIMITE_RECENTRADO;
 float angulo_limite_emergencia = ANGULO_LIMITE_EMERGENCIA;
 
+void Driver_Power(bool on) {
+#if RELE_CORTA_AL_ENERGIZAR
+  GPIO_PinState nivel = on ? GPIO_PIN_RESET : GPIO_PIN_SET;
+#else
+  GPIO_PinState nivel = on ? GPIO_PIN_SET : GPIO_PIN_RESET;
+#endif
+  HAL_GPIO_WritePin(RELE_DRIVER_GPIO_Port, RELE_DRIVER_Pin, nivel);
+}
+
 void Limites_PorDefecto(void) {
   angulo_limite_motor      = ANGULO_LIMITE_MOTOR;
   angulo_limite_recentrado = ANGULO_LIMITE_RECENTRADO;
@@ -30,7 +39,7 @@ bool ckear_angulo_max(void) {
   if (lws.angle_valid == 1 && lws.calibrated == 1) {
     if (lws.angle > angulo_limite_emergencia || lws.angle < -angulo_limite_emergencia) {
       //Apagar motor por emergencia
-      HAL_GPIO_WritePin(GPIOB, D6_Pin, GPIO_PIN_RESET);
+      Driver_Power(false);
       return true;
     }
   }

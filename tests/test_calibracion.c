@@ -74,7 +74,17 @@ static void pasos_motor(uint32_t ms, float lws_angle) {
     for (uint32_t t = 0; t < ms; t += 20) paso_motor(lws_angle);
 }
 
-static GPIO_PinState d6(void) { return Fake_GPIO_ReadLast(GPIOB, D6_Pin); }
+/* Estado logico de la potencia del motor, no el nivel crudo del pin: el rele
+ * puede ir invertido segun a que contactos cuelgue Relay_Out (ver
+ * RELE_CORTA_AL_ENERGIZAR en direccion_control.h). */
+static bool motor_alimentado(void) {
+    GPIO_PinState nivel = Fake_GPIO_ReadLast(GPIOB, RELE_DRIVER_Pin);
+#if RELE_CORTA_AL_ENERGIZAR
+    return nivel == GPIO_PIN_RESET;
+#else
+    return nivel == GPIO_PIN_SET;
+#endif
+}
 
 /* --- Escenarios --------------------------------------------------------- */
 
@@ -140,7 +150,7 @@ static void test_flujo_completo(void) {
     Cal_Iniciar(now_ms);
     TEST_CHECK(Cal_Activa());
     TEST_CHECK(Cal_Fase() == CAL_EXTREMO_A);
-    TEST_CHECK(d6() == GPIO_PIN_RESET);          /* motor libre */
+    TEST_CHECK(!motor_alimentado());             /* motor libre */
 
     /* tope A: +76 deg mantenido */
     pasos(CAL_ESTABLE_MS + 200, 76.0f);
@@ -161,7 +171,7 @@ static void test_flujo_completo(void) {
     /* volante de vuelta cerca del centro -> arranca el barrido */
     pasos(CAL_CENTRO_VOLVER_MS + 200, 2.0f);
     TEST_CHECK(Cal_Fase() == CAL_MOTOR_SETTLE);
-    TEST_CHECK(d6() == GPIO_PIN_SET);
+    TEST_CHECK(motor_alimentado());
 
     /* asentamiento -> homing: comanda cancelar el angulo del volante */
     pasos(HOMING_SETTLE_MS + 100, 2.0f);
@@ -186,7 +196,7 @@ static void test_flujo_completo(void) {
     TEST_CHECK(Cal_Fase() == CAL_OK);
     TEST_CHECK(!Cal_Activa());
     TEST_CHECK(Cal_Error() == CAL_ERR_NINGUNO);
-    TEST_CHECK(d6() == GPIO_PIN_RESET);          /* motor apagado al terminar */
+    TEST_CHECK(!motor_alimentado());             /* motor apagado al terminar */
     TEST_CHECK(!arrancado);
 }
 
@@ -201,7 +211,7 @@ static void test_segundo_extremo_mismo_signo_no_captura(void) {
     TEST_CHECK(!Cal_Activa());
     TEST_CHECK(Cal_Fase() == CAL_FALLO);
     TEST_CHECK(Cal_Error() == CAL_ERR_ABORTADO);
-    TEST_CHECK(d6() == GPIO_PIN_RESET);
+    TEST_CHECK(!motor_alimentado());
 }
 
 static void test_rango_implausible_falla_sin_tocar_limites(void) {
@@ -256,7 +266,7 @@ static void test_divergencia_en_barrido_falla(void) {
     }
     TEST_CHECK(Cal_Fase() == CAL_FALLO);
     TEST_CHECK(Cal_Error() == CAL_ERR_DIVERGENCIA);
-    TEST_CHECK(d6() == GPIO_PIN_RESET);
+    TEST_CHECK(!motor_alimentado());
 }
 
 static void test_timeout_global(void) {
